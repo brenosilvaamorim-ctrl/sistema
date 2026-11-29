@@ -1358,6 +1358,7 @@ async function telaCliente(id){
       <span id="cl-st" class="sub" style="margin:0"></span>
     </form>
   </div>
+  ${blocoBanco(cl)}
   <div class="card"><h2>Casos em parceria</h2>
     ${casos.length ? `<table><tbody>${casos.map(x=>`<tr>
       <td><a class="lnk" href="#/caso/${x.id}">${esc(x.titulo)}</a></td>
@@ -1375,6 +1376,75 @@ window.salvarCliente = async (ev, id) => {
     email: v('email'), cidade: v('cidade'), profissao: v('profissao'),
     atualizado_em: new Date().toISOString(),
   }).eq('id', id);
+  st.style.color = error ? 'var(--crit)' : 'var(--good)';
+  st.textContent = error ? error.message : 'salvo';
+};
+
+/* Dados bancários do cliente (banco/77): moram na própria linha do cliente, a mesma que o
+   escritório vê — o que se grava aqui aparece lá, e vice-versa. A regra de acesso é a do
+   cadastro (cliente carimbado com a parceria). O bloco é igual ao do index.html da raiz;
+   se mudar um, mude o outro. */
+const BANCO_COLS = 'banco_nome,banco_codigo,banco_agencia,banco_conta,banco_tipo_conta,pix_chave,pix_tipo,banco_titular,banco_titular_cpf';
+const TIPO_CONTA = { corrente:'Conta corrente', poupanca:'Conta poupança', salario:'Conta salário', pagamento:'Conta de pagamento' };
+const TIPO_PIX = { cpf:'CPF', cnpj:'CNPJ', telefone:'Telefone', email:'E-mail', aleatoria:'Chave aleatória' };
+function blocoBanco(c){
+  const id = c.id;
+  const inp = (k, r, ph, larg) => `<label${larg ? ` style="min-width:${larg}px"` : ''}><span class="sub">${r}</span>
+      <input id="q_${k}_${id}" value="${esc(c[k]||'')}" placeholder="${ph||''}"></label>`;
+  const sel = (k, r, opts) => `<label><span class="sub">${r}</span>
+      <select id="q_${k}_${id}"><option value="">—</option>${Object.entries(opts).map(([v,t]) =>
+        `<option value="${v}"${c[k]===v?' selected':''}>${t}</option>`).join('')}</select></label>`;
+  return `<div class="card"><h2>Dados bancários</h2>
+    <p class="meta" style="padding:0 18px">Para repasse de alvará, RPV ou acordo. É a mesma conta que o escritório vê.</p>
+    <form class="form" onsubmit="salvarBanco(event,'${id}')">
+      ${inp('banco_nome','Banco','Caixa, Nubank…', 170)}
+      ${inp('banco_codigo','Código','104', 70)}
+      ${inp('banco_agencia','Agência','0000', 90)}
+      ${inp('banco_conta','Conta (com dígito)','12345-6', 120)}
+      ${sel('banco_tipo_conta','Tipo de conta', TIPO_CONTA)}
+      ${sel('pix_tipo','Tipo da chave Pix', TIPO_PIX)}
+      ${inp('pix_chave','Chave Pix','', 220)}
+      <button class="btn" type="button" onclick="copiarPix('${id}', this)">Copiar Pix</button>
+      <label class="larga"><span class="sub">Titular, se não for o cliente</span>
+        <input id="q_banco_titular_${id}" value="${esc(c.banco_titular||'')}" placeholder="em branco = o próprio cliente"></label>
+      ${inp('banco_titular_cpf','CPF do titular','')}
+      <button class="btn ok" type="submit">Salvar dados bancários</button>
+      <button class="btn" type="button" onclick="copiarBanco('${id}', this)">Copiar tudo</button>
+      <span id="bc-st" class="sub" style="margin:0"></span>
+    </form>
+  </div>`;
+}
+const lerBanco = id => Object.fromEntries(BANCO_COLS.split(',').map(k =>
+  [k, (document.getElementById('q_'+k+'_'+id)?.value || '').trim() || null]));
+function textoBanco(b, nomeCliente){
+  const l = [];
+  if (b.banco_nome || b.banco_codigo) l.push('Banco: ' + [b.banco_nome, b.banco_codigo && '(' + b.banco_codigo + ')'].filter(Boolean).join(' '));
+  if (b.banco_agencia) l.push('Agência: ' + b.banco_agencia);
+  if (b.banco_conta) l.push((TIPO_CONTA[b.banco_tipo_conta] || 'Conta') + ': ' + b.banco_conta);
+  l.push('Titular: ' + (b.banco_titular || nomeCliente || '') + (b.banco_titular_cpf ? ' — CPF ' + b.banco_titular_cpf : ''));
+  if (b.pix_chave) l.push('Pix' + (b.pix_tipo ? ' (' + TIPO_PIX[b.pix_tipo] + ')' : '') + ': ' + b.pix_chave);
+  return l.join('\n');
+}
+async function copiarTexto(txt, btn){
+  const antes = btn.textContent;
+  try { await navigator.clipboard.writeText(txt); btn.textContent = 'Copiado ✓'; }
+  catch (e) { prompt('Copie:', txt); return; }
+  setTimeout(() => btn.textContent = antes, 1800);
+}
+window.copiarPix = (id, btn) => {
+  const k = lerBanco(id).pix_chave;
+  if (!k) { btn.textContent = 'sem chave'; setTimeout(() => btn.textContent = 'Copiar Pix', 1800); return; }
+  copiarTexto(k, btn);
+};
+window.copiarBanco = (id, btn) => {
+  const b = lerBanco(id);
+  if (!b.banco_conta && !b.pix_chave) { btn.textContent = 'nada preenchido'; setTimeout(() => btn.textContent = 'Copiar tudo', 1800); return; }
+  copiarTexto(textoBanco(b, document.querySelector('main h1')?.textContent), btn);
+};
+window.salvarBanco = async (ev, id) => {
+  ev.preventDefault();
+  const st = document.getElementById('bc-st');
+  const { error } = await sb.from('cliente').update({ ...lerBanco(id), atualizado_em: new Date().toISOString() }).eq('id', id);
   st.style.color = error ? 'var(--crit)' : 'var(--good)';
   st.textContent = error ? error.message : 'salvo';
 };

@@ -3008,7 +3008,7 @@ window.ficha = async (id) => {
   if (existente) { existente.remove(); return; }
   const cliCaso = CLI.find(x => x.id === id)?.caso_id || null;
   const { data: c, error } = await sb.from('cliente')
-    .select('nome,tipo,cpf_cnpj,rg,ctps,pis,nascimento,estado_civil,profissao,email,endereco,cidade,uf,cep')
+    .select('nome,tipo,cpf_cnpj,rg,ctps,pis,nascimento,estado_civil,profissao,email,endereco,cidade,uf,cep,' + BANCO_COLS)
     .eq('id', id).single();
   if (error) return alert(error.message);
   const campo = (k, r, ph, larg) =>
@@ -3031,6 +3031,7 @@ window.ficha = async (id) => {
       ${campo('cep','CEP','')}
       ${campo('email','E-mail','', 200)}
     </div>
+    ${blocoBanco(c, id)}
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">
       <label style="display:flex;flex-direction:column;gap:3px;flex:2;min-width:280px">
         <span class="sub" style="margin:0">Objeto (entra na procuração e na cláusula primeira)</span>
@@ -3042,7 +3043,7 @@ window.ficha = async (id) => {
     ${cliCaso ? pickerHtml(cliCaso) : `<p class="nota" style="padding:0 0 10px">
       Este cliente ainda não tem caso. Crie o caso primeiro para poder amarrar processos a ele.</p>`}
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <button class="btn ok" onclick="salvarFicha('${id}')">Salvar qualificação</button>
+      <button class="btn ok" onclick="salvarQualificacao('${id}')">Salvar qualificação e dados bancários</button>
       <button class="btn" onclick="gerarDoc('${id}','procuracao')">Gerar procuração (Word)</button>
       <button class="btn" onclick="gerarDoc('${id}','proc-contrato')">Gerar procuração + contrato (Word)</button>
       <span class="sub" id="fs${id}" style="margin:0"></span>
@@ -3050,7 +3051,74 @@ window.ficha = async (id) => {
   document.getElementById('lin_c'+id)?.after(tr) || document.querySelector(`#cc tr[data-id="${id}"]`)?.after(tr);
   if (cliCaso) carregarSoltos().then(() => filtrarSoltos(cliCaso)).catch(()=>{});
 };
-window.salvarFicha = async (id) => {
+/* Dados bancários do cliente (banco/77): moram na própria linha do cliente, então quem vê o
+   cadastro vê a conta — e a parceria, no cliente carimbado, vê a mesma conta. O bloco é igual
+   ao de parceria/index.html; se mudar um, mude o outro. */
+const BANCO_COLS = 'banco_nome,banco_codigo,banco_agencia,banco_conta,banco_tipo_conta,pix_chave,pix_tipo,banco_titular,banco_titular_cpf';
+const TIPO_CONTA = { corrente:'Conta corrente', poupanca:'Conta poupança', salario:'Conta salário', pagamento:'Conta de pagamento' };
+const TIPO_PIX = { cpf:'CPF', cnpj:'CNPJ', telefone:'Telefone', email:'E-mail', aleatoria:'Chave aleatória' };
+function blocoBanco(c, id){
+  const inp = (k, r, ph, larg) => `<label style="display:flex;flex-direction:column;gap:3px;flex:1;min-width:${larg||130}px">
+      <span class="sub" style="margin:0">${r}</span>
+      <input type="text" id="q_${k}_${id}" value="${esc(c[k]||'')}" placeholder="${ph||''}"></label>`;
+  const sel = (k, r, opts, larg) => `<label style="display:flex;flex-direction:column;gap:3px;flex:1;min-width:${larg||140}px">
+      <span class="sub" style="margin:0">${r}</span>
+      <select id="q_${k}_${id}"><option value="">—</option>${Object.entries(opts).map(([v,t]) =>
+        `<option value="${v}"${c[k]===v?' selected':''}>${t}</option>`).join('')}</select></label>`;
+  return `<div style="border-top:1px solid var(--line, #e5e5e5);padding-top:10px;margin-bottom:12px">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+      <b style="font-size:13px">Dados bancários</b>
+      <span class="sub" style="margin:0">para repasse de alvará, RPV ou acordo</span>
+      <button class="btn" type="button" style="margin-left:auto" onclick="copiarBanco('${id}', this)">Copiar tudo</button>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      ${inp('banco_nome','Banco','Caixa, Nubank…', 170)}
+      ${inp('banco_codigo','Código','104', 70)}
+      ${inp('banco_agencia','Agência','0000', 90)}
+      ${inp('banco_conta','Conta (com dígito)','12345-6', 120)}
+      ${sel('banco_tipo_conta','Tipo de conta', TIPO_CONTA)}
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+      ${sel('pix_tipo','Tipo da chave Pix', TIPO_PIX, 130)}
+      ${inp('pix_chave','Chave Pix','', 220)}
+      <button class="btn" type="button" onclick="copiarPix('${id}', this)">Copiar Pix</button>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
+      ${inp('banco_titular','Titular, se não for o cliente','em branco = o próprio cliente', 240)}
+      ${inp('banco_titular_cpf','CPF do titular','', 140)}
+    </div></div>`;
+}
+const lerBanco = id => Object.fromEntries(BANCO_COLS.split(',').map(k =>
+  [k, (document.getElementById('q_'+k+'_'+id)?.value || '').trim() || null]));
+function textoBanco(b, nomeCliente){
+  const l = [];
+  if (b.banco_nome || b.banco_codigo) l.push('Banco: ' + [b.banco_nome, b.banco_codigo && '(' + b.banco_codigo + ')'].filter(Boolean).join(' '));
+  if (b.banco_agencia) l.push('Agência: ' + b.banco_agencia);
+  if (b.banco_conta) l.push((TIPO_CONTA[b.banco_tipo_conta] || 'Conta') + ': ' + b.banco_conta);
+  l.push('Titular: ' + (b.banco_titular || nomeCliente || '') + (b.banco_titular_cpf ? ' — CPF ' + b.banco_titular_cpf : ''));
+  if (b.pix_chave) l.push('Pix' + (b.pix_tipo ? ' (' + TIPO_PIX[b.pix_tipo] + ')' : '') + ': ' + b.pix_chave);
+  return l.join('\n');
+}
+async function copiarTexto(txt, btn){
+  const antes = btn.textContent;
+  try { await navigator.clipboard.writeText(txt); btn.textContent = 'Copiado ✓'; }
+  catch (e) { prompt('Copie:', txt); return; }
+  setTimeout(() => btn.textContent = antes, 1800);
+}
+window.copiarPix = (id, btn) => {
+  const k = lerBanco(id).pix_chave;
+  if (!k) { btn.textContent = 'sem chave'; setTimeout(() => btn.textContent = 'Copiar Pix', 1800); return; }
+  copiarTexto(k, btn);
+};
+window.copiarBanco = (id, btn) => {
+  const b = lerBanco(id);
+  if (!b.banco_conta && !b.pix_chave) { btn.textContent = 'nada preenchido'; setTimeout(() => btn.textContent = 'Copiar tudo', 1800); return; }
+  copiarTexto(textoBanco(b, CLI.find(x => x.id === id)?.nome), btn);
+};
+/* Era salvarFicha; mudou de nome porque a ficha de atendimento (telaFicha) tem uma
+   window.salvarFicha definida mais abaixo, que sobrescrevia esta e fazia o botão
+   "Salvar qualificação" gravar na ficha errada. */
+window.salvarQualificacao = async (id) => {
   const v = k => document.getElementById('q_'+k+'_'+id).value.trim() || null;
   const st = document.getElementById('fs'+id);
   st.textContent = 'salvando…'; st.style.color = 'var(--i3)';
@@ -3058,6 +3126,7 @@ window.salvarFicha = async (id) => {
     cpf_cnpj:v('cpf_cnpj'), rg:v('rg'), estado_civil:v('estado_civil'), profissao:v('profissao'),
     ctps:v('ctps'), pis:v('pis'), endereco:v('endereco'), cidade:v('cidade'),
     uf:(v('uf')||'').slice(0,2)||null, cep:v('cep'), email:v('email'),
+    ...lerBanco(id),
     atualizado_em: new Date().toISOString(),
   }).eq('id', id);
   st.textContent = error ? 'erro: '+error.message : 'qualificação salva ✓';
