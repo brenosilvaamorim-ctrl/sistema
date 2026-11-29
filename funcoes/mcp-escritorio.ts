@@ -289,12 +289,14 @@ const FERRAMENTAS: Ferramenta[] = [
       const pag = [...new Set(ds.map(x => x.banco_pagador).filter(Boolean))];
       if (pag.length) L.push(`Benefício pago em (HISCRE): ${pag.join(', ')}`);
       const contratos = (cs.data || []) as any[], usados = new Set<any>();
-      L.push('', 'CONTRATOS (número · banco · produto · averbação · situação · valor · parcela · taxa · entrevista · descontos no HISCRE)');
+      L.push('', 'CONTRATOS (número · banco · produto · averbação · situação · valor · parcela · taxa · entrevista · juros: contratação, média do Bacen e risco concreto · descontos no HISCRE)');
       for (const c of contratos) {
         const dd = ds.filter(x => x.contrato && dig(x.contrato) === dig(c.numero)); dd.forEach(x => usados.add(x));
         const ult = dd.map(x => x.competencia).sort().pop();
         L.push(`- ${c.numero} · ${c.banco || '—'} · ${c.produto} · averbação ${br(c.averbacao)} · ${c.situacao || '—'} · ${dinheiro(c.valor_emprestado ?? c.limite_cartao)} · ${dinheiro(c.parcela ?? c.reservado)}${c.qtd_parcelas ? ' × ' + c.qtd_parcelas : ''}`
-          + `${c.taxa_mensal != null ? ' · ' + c.taxa_mensal + '% a.m.' : ''}${c.origem ? ' · origem ' + c.origem : ''} · entrevista: ${c.entrevista}`
+          + `${c.taxa_mensal != null ? ' · ' + c.taxa_mensal + '% a.m.' : ''}${c.cet_mensal != null ? ' · CET ' + c.cet_mensal + '% a.m.' : ''}${c.origem ? ' · origem ' + c.origem : ''} · entrevista: ${c.entrevista}`
+          + `${c.data_contrato ? ' · contratação ' + br(c.data_contrato) : ''}${c.media_bacen != null ? ` · média Bacen ${c.media_bacen}% a.m. (SGS ${c.serie_bacen ?? '—'}, ${br(c.media_mes).slice(3)})${c.taxa_mensal != null ? ' = ' + (c.taxa_mensal / c.media_bacen).toFixed(2) + '× a média' : ''}` : ''}`
+          + `${c.risco?.length ? ' · risco concreto: ' + c.risco.join(', ') : ''}`
           + ` · ${dd.length ? `${dd.length} mês(es), último ${br(ult).slice(3)}, total ${dinheiro(soma(dd, () => true))} (antes de 30/03/2021 ${dinheiro(soma(dd, x => x.competencia < DOBRO))}; desde ${dinheiro(soma(dd, x => x.competencia >= DOBRO))})` : 'sem desconto ligado'}${c.obs ? ' · obs: ' + c.obs : ''}`);
       }
       if (!contratos.length) L.push('- nenhum gravado');

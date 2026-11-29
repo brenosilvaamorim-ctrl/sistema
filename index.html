@@ -13719,6 +13719,7 @@ async function telaBanc(){
   for (const d of dc.data || []) { nDocs[d.analise_id] = (nDocs[d.analise_id] || 0) + 1; if (d.status === 'pendente') nPend[d.analise_id] = (nPend[d.analise_id] || 0) + 1; }
   const casos = (cs.data || []).sort((a, b) => (bancAreaRx.test((b.area || '') + ' ' + b.titulo) - bancAreaRx.test((a.area || '') + ' ' + a.titulo)) || a.titulo.localeCompare(b.titulo));
   const comAnalise = new Set(lista.map(x => x.caso?.id));
+  const quadro = await bancQuadroTaxas();
   app.innerHTML = menu('banc') + `
   <main><h1>Bancário</h1>
   <p class="meta">Ações de consumidor contra bancos e financeiras: consignado não contratado, cartão consignado (RMC/RCC), seguro
@@ -13740,6 +13741,7 @@ async function telaBanc(){
       <span class="sub" id="banc-st"></span>
     </div>
   </div>
+  ${quadro}
   <div class="card"><h2>Análises</h2>
     ${lista.length ? `<table><tr><th>Cliente</th><th>Caso</th><th>Situação</th><th>Documentos</th><th>Atualizada</th></tr>
       ${lista.map(x => `<tr style="cursor:pointer" onclick="location.hash='#/banc/${x.id}'">
@@ -13883,6 +13885,7 @@ function bancPintar(){
   </div>
   ${BANC.previa && docs.find(x => x.id === BANC.previa)?.lido ? bancBlocoPrevia(docs.find(x => x.id === BANC.previa)) : ''}
   ${bancBlocoMapa()}
+  ${bancBlocoJuros()}
   ${bancBlocoPedidos()}
   ${BANC.semLeitura ? '' : `<div class="card"><h2>Para a skill</h2>
     <p class="nota">O caso inteiro (contratos, descontos, mapa, pedidos e documentos) em texto, para colar na conversa com o Claude.
@@ -14232,6 +14235,8 @@ async function bancCarregarMapa(){
     prevTodasBanc('banc_desconto', id), prevTodasBanc('banc_lancamento', id)]);
   if (c.error) { if (bancFaltaBanco(c.error) || /banc_contrato/.test(c.error.message)) { BANC.semLeitura = true; BANC.contratos = []; BANC.descontos = []; BANC.lanc = []; return; } throw c.error; }
   BANC.semLeitura = false; BANC.contratos = c.data || []; BANC.descontos = ds; BANC.lanc = l;
+  const mj = await sb.from('banc_media').select('serie').limit(1);   /* 76_bancario_juros.sql aplicado? */
+  BANC.semJuros = !!mj.error;
 }
 async function prevTodasBanc(tabela, id){
   const out = [];
@@ -14262,7 +14267,7 @@ function bancMotor(){
   const pagador = new Map(); for (const x of BANC.descontos) if (x.banco_pagador) pagador.set(x.competencia.slice(0, 7), x.banco_pagador);
   const pagadorEm = iso => { if (!iso) return null; const k = iso.slice(0, 7); if (pagador.has(k)) return pagador.get(k);
     const ant = [...pagador.keys()].sort().filter(x => x <= k).pop(); return ant ? pagador.get(ant) : null; };  /* antes do HISCRE: não se sabe */
-  const contratos = BANC.contratos.map(c => {
+  const contratos = BANC.contratos.filter(c => !BANC_JUROS_PROD.includes(c.produto)).map(c => {
     const desc = BANC.descontos.filter(x => x.contrato && bancDig(x.contrato) && bancDig(x.contrato) === bancDig(c.numero));
     const ultimo = desc.length ? desc.map(x => x.competencia).sort().pop() : null;
     const ativo = /ativ/i.test(c.situacao || '');
@@ -14290,6 +14295,8 @@ function bancMotor(){
   const add = (banco, item) => { const k = bancNorm(banco) || '(banco não identificado)'; const a = acoes.get(k) || { banco: banco || k, itens: [] }; a.itens.push(item); acoes.set(k, a); };
   for (const k of contratos) if (['nega', 'nao_lembra', 'enganado'].includes(k.c.entrevista) && !k.venceu)
     add(k.c.banco, `${BANC_PROD[k.c.produto]} ${k.c.numero} — ${BANC_ENTREV.find(([v]) => v === k.c.entrevista)[1]}`);
+  for (const c of BANC.contratos.filter(c => BANC_JUROS_PROD.includes(c.produto) && bancJurosConta(c).acima))
+    add(c.banco, `${BANC_PROD[c.produto]} ${c.numero} — juros ${bancJurosConta(c).razao.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}× a média do Bacen`);
   for (const l of BANC.lanc.filter(l => l.data >= q10 && l.categoria !== 'emprestimo')) {
     const k = bancNorm(l.banco) || '(banco não identificado)'; const a = acoes.get(k);
     if (!a || !a.itens.includes('descontos em conta')) add(l.banco, 'descontos em conta');
@@ -14327,6 +14334,7 @@ function bancBlocoPrevia(d){
     <p class="nota">Confira com o documento aberto ao lado. ${tabela ? 'Nada foi gravado no mapa ainda.' : 'Esta leitura fica guardada no documento (não vira linha do mapa).'}${L.observacao ? ` <b>Observação da leitura:</b> ${esc(L.observacao)}` : ''}</p>
     ${corpo}
     <div class="filtros" style="margin:10px 18px 14px"><button class="btn" onclick="bancDocAbrir('${d.id}')">Abrir o documento</button>
+      ${L.modo === 'contrato' ? `<button class="btn ok" onclick="bancContratoParaJuros('${d.id}')">Levar ao quadro de juros</button>` : ''}
       ${tabela ? `<button class="btn ok" onclick="bancGravarLeitura('${d.id}')">${d.lido.gravado_em ? 'Gravar de novo (substitui)' : `Gravar ${linhas.length} linha(s) no mapa`}</button>` : ''}
       <button class="btn" onclick="bancVerLeitura('${d.id}')">Fechar</button></div></div>`;
 }
@@ -14366,6 +14374,224 @@ function bancBlocoMapa(){
     ${contr}${rub}${conta}${acoes}</div>`;
 }
 /* BANC-LEITURA-FIM */
+/* BANC-JUROS — revisional de juros em empréstimo pessoal (e financiamento de veículo).
+   O contrato de empréstimo pessoal não aparece no Extrato de Empréstimos do INSS (fica fora da
+   margem): vem do aplicativo do banco. Entra aqui pela leitura do contrato ("Levar ao quadro de
+   juros", na prévia) ou à mão. Para cada um, a média do Bacen da modalidade no mês da contratação
+   (função media-bacen, com cache em banc_media; ou digitada) e a régua de triagem: 1,5 × a média é
+   o gatilho de abusividade na maioria dos TJs, e o pedido é a fixação na média exata. Os marcadores
+   de risco concreto sustentam a tese mesmo que o Tema 1.378/STJ diga que a média sozinha não basta.
+   O quadro "taxas por banco", na lista do módulo, junta as taxas de todos os clientes do escritório:
+   é a prova de que o banco cobra a mesma taxa de todo mundo, seja qual for o perfil. */
+const BANC_SEM_JUROS = 'O quadro de juros ainda não tem as colunas no banco. Aplique banco/76_bancario_juros.sql no Supabase (SQL Editor) e recarregue.';
+const BANC_SERIES = [
+  [25464, 'Crédito pessoal não consignado'],
+  [29977, 'Crédito pessoal não consignado sem garantia real (série desde 11/2025)'],
+  [29976, 'Crédito pessoal não consignado com garantia real (série desde 11/2025)'],
+  [25465, 'Crédito pessoal não consignado vinculado à composição de dívidas'],
+  [25468, 'Crédito pessoal consignado — aposentados e pensionistas do INSS'],
+  [25466, 'Crédito pessoal consignado — trabalhadores do setor privado'],
+  [25470, 'Crédito pessoal total']];
+const BANC_REGUA = 1.5;
+const BANC_RISCO = [['portabilidade', 'portabilidade do benefício exigida'], ['debito_automatico', 'débito no dia em que o benefício cai'],
+  ['debito_outras_contas', 'débito em outras contas do cliente'], ['prestamista', 'seguro prestamista'],
+  ['refinanciamento', 'renovação em cadeia (o excesso entra no contrato seguinte)'], ['hipervulneravel', 'idoso ou hipervulnerável']];
+const BANC_JUROS_PROD = ['pessoal', 'veiculo'];
+const BANC_SGS_LINK = s => `https://www3.bcb.gov.br/sgspub/consultarvalores/consultarValoresSeries.do?method=consultarGraficoPorId&hdOidSeriesSelecionadas=${s}`;
+const bancPct = v => v == null || v === '' ? '—' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) + '% a.m.';
+/* número digitado à brasileira: "1.234,56", "19,85", "2.000" (milhar) ou "6.12" (decimal com ponto) */
+const bancNum = v => { let s = String(v ?? '').trim().replace(/[R$%\s]/g, ''); if (!s) return null;
+  if (s.includes(',') || /^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); const n = Number(s); return Number.isFinite(n) ? n : null; };
+const bancDataContrato = c => c.data_contrato || c.averbacao || null;
+const bancPmt = (cap, i, n) => i ? cap * i / (1 - Math.pow(1 + i, -n)) : cap / n;
+const bancIniciais = nome => String(nome || '').split(/\s+/).filter(p => p && !/^(da|das|de|do|dos|e)$/i.test(p)).map(p => p[0].toUpperCase() + '.').join('') || '—';
+const bancMediana = xs => { const v = xs.filter(x => x != null).map(Number).sort((a, b) => a - b); if (!v.length) return null; const m = Math.floor(v.length / 2); return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+
+/* razão taxa/média e excesso estimado (parcela na taxa contratada × parcela na média, mesmo capital e prazo) */
+function bancJurosConta(c){
+  const razao = c.taxa_mensal != null && +c.media_bacen ? +c.taxa_mensal / +c.media_bacen : null;
+  let excesso = null;
+  if (razao != null && +c.valor_emprestado && +c.qtd_parcelas) {
+    const pc = bancPmt(+c.valor_emprestado, +c.taxa_mensal / 100, +c.qtd_parcelas);
+    const pm = bancPmt(+c.valor_emprestado, +c.media_bacen / 100, +c.qtd_parcelas);
+    excesso = { pc, pm, total: (pc - pm) * +c.qtd_parcelas };
+  }
+  return { razao, acima: razao != null && razao >= BANC_REGUA, excesso };
+}
+function bancReguaPill(razao){
+  if (razao == null) return '<span class="pill cin">sem média</span>';
+  const t = razao.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + '× a média';
+  return razao >= BANC_REGUA ? `<span class="pill crit">acima da régua — ${t}</span>`
+    : razao > 1 ? `<span class="pill warn">acima da média, abaixo da régua — ${t}</span>` : `<span class="pill good">na média ou abaixo — ${t}</span>`;
+}
+
+function bancBlocoJuros(){
+  if (BANC.semLeitura) return '';
+  if (BANC.semJuros) return `<div class="card"><h2>Juros — empréstimo pessoal e veículo</h2><div class="aviso">${esc(BANC_SEM_JUROS)}</div></div>`;
+  const lista = BANC.contratos.filter(c => BANC_JUROS_PROD.includes(c.produto));
+  const v = (id, k) => `id="bj-${id}-${k}"`;
+  const bloco = c => { const k = bancJurosConta(c), dc = bancDataContrato(c), serie = c.serie_bacen || 25464;
+    return `<div style="border-top:1px solid var(--b);padding:12px 18px">
+      <div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><b>${esc(c.numero)}</b>
+        <span class="sub">${esc(c.banco || '—')} · ${BANC_PROD[c.produto]}${c.documento_id ? ' · lido do contrato' : ' · lançado à mão'}</span>
+        ${bancReguaPill(k.razao)}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:8px">
+        <div><span class="r">Data da contratação</span><input type="date" ${v(c.id, 'data')} value="${dc || ''}" style="width:100%"></div>
+        <div><span class="r">Valor liberado</span><input ${v(c.id, 'valor')} value="${c.valor_emprestado ?? ''}" style="width:100%"></div>
+        <div><span class="r">Parcelas</span><input ${v(c.id, 'n')} value="${c.qtd_parcelas ?? ''}" style="width:100%"></div>
+        <div><span class="r">Parcela (R$)</span><input ${v(c.id, 'parcela')} value="${c.parcela ?? ''}" style="width:100%"></div>
+        <div><span class="r">Taxa contratada (% a.m.)</span><input ${v(c.id, 'taxa')} value="${c.taxa_mensal ?? ''}" style="width:100%"></div>
+        <div><span class="r">CET (% a.m.)</span><input ${v(c.id, 'cet')} value="${c.cet_mensal ?? ''}" style="width:100%"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:2fr 1fr auto;gap:8px;margin-top:8px;align-items:end">
+        <div><span class="r">Série do Bacen (média da modalidade)</span><select ${v(c.id, 'serie')} style="width:100%">
+          ${BANC_SERIES.map(([s, r]) => `<option value="${s}" ${+serie === s ? 'selected' : ''}>${s} — ${esc(r)}</option>`).join('')}
+          ${BANC_SERIES.some(([s]) => s === +serie) ? '' : `<option value="${serie}" selected>${serie}</option>`}</select></div>
+        <div><span class="r">Média${c.media_mes ? ' de ' + prevComp(c.media_mes) : ''} (% a.m.)</span><input ${v(c.id, 'media')} value="${c.media_bacen ?? ''}" style="width:100%"></div>
+        <div><button class="btn" onclick="bancJurosMedia('${c.id}')">Buscar no Bacen</button></div>
+      </div>
+      <div class="sub" style="margin-top:4px">Régua: ${BANC_REGUA.toLocaleString('pt-BR')} × a média = ${c.media_bacen ? bancPct(+c.media_bacen * BANC_REGUA) : '—'}.
+        ${k.excesso ? `Parcela na taxa contratada ${bancR(k.excesso.pc)} × na média ${bancR(k.excesso.pm)}: excesso estimado de ${bancR(k.excesso.total)} no contrato inteiro (nominal; o cálculo da inicial sai da skill).` : ''}
+        <a class="lnk" target="_blank" href="${BANC_SGS_LINK(serie)}">conferir no SGS</a></div>
+      <div style="margin-top:8px"><span class="r">Risco concreto (o que a operação prova)</span>
+        <div style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px">${BANC_RISCO.map(([r, n]) => `<label style="white-space:nowrap">
+          <input type="checkbox" ${(c.risco || []).includes(r) ? 'checked' : ''} onchange="bancJurosRisco('${c.id}','${r}',this.checked)"> ${esc(n)}</label>`).join('')}</div></div>
+      <p style="margin:8px 0 0"><button class="btn ok" onclick="bancJurosSalvar('${c.id}')">Salvar</button>
+        <button class="btn" onclick="bancJurosExcluir('${c.id}')" title="Tirar este contrato do quadro">×</button>
+        <span class="sub" id="bj-${c.id}-st" style="display:inline"></span></p></div>`; };
+  return `<div class="card"><h2>Juros — empréstimo pessoal e veículo${lista.length ? ` (${lista.length})` : ''}</h2>
+    <p class="nota">Empréstimo pessoal não aparece no extrato do INSS: o contrato vem do aplicativo do banco. Leia o contrato (botão "Ler" no documento)
+      e use "Levar ao quadro de juros", ou lance à mão abaixo. Triagem: só ajuíze por juros com a taxa em ${BANC_REGUA.toLocaleString('pt-BR')} × a média do mês ou mais;
+      o pedido é a fixação na média exata. Marque o risco concreto de cada contrato: é ele que segura a tese se o Tema 1.378 sair contra.</p>
+    ${lista.map(bloco).join('')}
+    <div style="border-top:1px solid var(--b);padding:12px 18px"><b>Acrescentar contrato à mão</b>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:8px">
+        <div><span class="r">Número</span><input id="bjn-numero" style="width:100%"></div>
+        <div><span class="r">Banco</span><input id="bjn-banco" list="bjn-bancos" style="width:100%"><datalist id="bjn-bancos">${BANC_BANCOS.map(b => `<option value="${esc(b)}">`).join('')}</datalist></div>
+        <div><span class="r">Produto</span><select id="bjn-produto" style="width:100%"><option value="pessoal">Empréstimo pessoal</option><option value="veiculo">Veículo</option></select></div>
+        <div><span class="r">Data da contratação</span><input type="date" id="bjn-data" style="width:100%"></div>
+        <div><span class="r">Valor liberado</span><input id="bjn-valor" style="width:100%"></div>
+        <div><span class="r">Parcelas</span><input id="bjn-n" style="width:100%"></div>
+        <div><span class="r">Parcela (R$)</span><input id="bjn-parcela" style="width:100%"></div>
+        <div><span class="r">Taxa (% a.m.)</span><input id="bjn-taxa" style="width:100%"></div>
+      </div>
+      <p style="margin:8px 0 0"><button class="btn ok" onclick="bancJurosNovo()">Acrescentar</button> <span class="sub" id="bjn-st" style="display:inline"></span></p></div>
+  </div>`;
+}
+
+const bancJurosCampos = id => { const g = k => document.getElementById(`bj-${id}-${k}`)?.value;
+  return { data_contrato: g('data') || null, valor_emprestado: bancNum(g('valor')), qtd_parcelas: bancNum(g('n')) != null ? Math.round(bancNum(g('n'))) : null,
+    parcela: bancNum(g('parcela')), taxa_mensal: bancNum(g('taxa')), cet_mensal: bancNum(g('cet')),
+    serie_bacen: bancNum(g('serie')), media_bacen: bancNum(g('media')) }; };
+
+async function bancJurosGravar(id, upd, st){
+  const { error } = await sb.from('banc_contrato').update({ ...upd, atualizado_em: new Date().toISOString() }).eq('id', id);
+  if (error) { if (/column|risco|data_contrato|media_bacen/.test(error.message)) { BANC.semJuros = true; bancPintar(); } else if (st) st.textContent = error.message; return false; }
+  Object.assign(BANC.contratos.find(x => x.id === id), upd); return true;
+}
+window.bancJurosSalvar = async id => {
+  const st = document.getElementById(`bj-${id}-st`), c = BANC.contratos.find(x => x.id === id), upd = bancJurosCampos(id);
+  /* média digitada à mão vale para o mês da contratação */
+  if (upd.media_bacen != null && upd.data_contrato && (upd.media_bacen !== +c.media_bacen || !c.media_mes)) upd.media_mes = upd.data_contrato.slice(0, 7) + '-01';
+  if (upd.media_bacen == null) upd.media_mes = null;
+  if (st) st.textContent = 'salvando…';
+  if (await bancJurosGravar(id, upd, st)) bancPintar();
+};
+window.bancJurosRisco = async (id, r, on) => {
+  const c = BANC.contratos.find(x => x.id === id), s = new Set(c.risco || []);
+  on ? s.add(r) : s.delete(r);
+  await bancJurosGravar(id, { risco: [...s] }, document.getElementById(`bj-${id}-st`));
+};
+window.bancJurosMedia = async id => {
+  const st = document.getElementById(`bj-${id}-st`), f = bancJurosCampos(id);
+  if (!f.data_contrato) { st.textContent = 'informe a data da contratação: a média é a do mês dela'; return; }
+  const serie = f.serie_bacen || 25464, mes = f.data_contrato.slice(0, 7);
+  st.textContent = 'buscando…';
+  let taxa = null;
+  const cache = await sb.from('banc_media').select('taxa').eq('serie', serie).eq('mes', mes + '-01').maybeSingle();
+  if (cache.error) { BANC.semJuros = true; return bancPintar(); }
+  if (cache.data) taxa = +cache.data.taxa;
+  else try { taxa = +(await chamarFuncao('media-bacen', { serie, mes })).taxa; }
+  catch (e) {
+    st.innerHTML = esc(/404|not found|Failed to fetch/i.test(e.message) && !/Bacen|série/.test(e.message)
+      ? 'a função media-bacen ainda não foi publicada no Supabase; digite a média à mão (link "conferir no SGS")' : e.message);
+    return;
+  }
+  if (await bancJurosGravar(id, { ...f, serie_bacen: serie, media_bacen: taxa, media_mes: mes + '-01' }, st)) bancPintar();
+};
+window.bancJurosExcluir = async id => {
+  const c = BANC.contratos.find(x => x.id === id);
+  if (!confirm(`Tirar o contrato ${c.numero} do quadro de juros? A leitura do documento continua guardada.`)) return;
+  const { error } = await sb.from('banc_contrato').delete().eq('id', id);
+  if (error) return alert(error.message);
+  BANC.contratos = BANC.contratos.filter(x => x.id !== id); bancPintar();
+};
+window.bancJurosNovo = async () => {
+  const g = k => document.getElementById('bjn-' + k)?.value?.trim(), st = document.getElementById('bjn-st');
+  const numero = g('numero');
+  if (!numero) { st.textContent = 'informe o número do contrato'; return; }
+  const linha = { escritorio_id: BANC.a.escritorio_id, analise_id: BANC.a.id, numero, banco: g('banco') || null, produto: g('produto') || 'pessoal',
+    data_contrato: g('data') || null, valor_emprestado: bancNum(g('valor')), qtd_parcelas: bancNum(g('n')) != null ? Math.round(bancNum(g('n'))) : null,
+    parcela: bancNum(g('parcela')), taxa_mensal: bancNum(g('taxa')), serie_bacen: g('produto') === 'veiculo' ? null : 25464 };
+  const { error } = await sb.from('banc_contrato').insert(linha);
+  if (error) { if (/column|data_contrato|serie_bacen/.test(error.message)) { BANC.semJuros = true; return bancPintar(); } st.textContent = /duplicate|unique/.test(error.message) ? 'esse contrato já está no quadro' : error.message; return; }
+  await bancCarregarMapa(); bancPintar();
+};
+/* da prévia da leitura de um contrato para o quadro de juros */
+window.bancContratoParaJuros = async docId => {
+  const d = BANC.docs.find(x => x.id === docId), k = d?.lido?.contrato || {};
+  const numero = String(k.numero || '').trim() || ('sem número — ' + d.nome);
+  const produto = /ve[ií]cul|autom|financiamento de bem/i.test(k.produto || '') ? 'veiculo' : 'pessoal';
+  const num = v => Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null;
+  const dt = /^\d{4}-\d{2}-\d{2}$/.test(String(k.data || '')) ? k.data : null;
+  const linha = { escritorio_id: d.escritorio_id, analise_id: d.analise_id, documento_id: d.id, numero, banco: k.banco || d.banco || null, produto,
+    data_contrato: dt, valor_emprestado: num(k.valor_liberado ?? k.valor_financiado), parcela: num(k.parcela), qtd_parcelas: num(k.qtd_parcelas),
+    taxa_mensal: num(k.taxa_mensal), cet_mensal: num(k.cet_mensal), serie_bacen: produto === 'pessoal' ? 25464 : null,
+    risco: (d.lido.seguro || []).some(s => /prestamista|prote/i.test((s.tipo || '') + ' ' + (s.seguradora || ''))) ? ['prestamista'] : [] };
+  const ja = BANC.contratos.find(x => x.numero === numero && x.produto === produto);
+  const r = ja ? await sb.from('banc_contrato').update({ ...linha, risco: [...new Set([...(ja.risco || []), ...linha.risco])], atualizado_em: new Date().toISOString() }).eq('id', ja.id)
+               : await sb.from('banc_contrato').insert(linha);
+  if (r.error) { if (/column|data_contrato|serie_bacen|risco/.test(r.error.message)) BANC.semJuros = true; else BANC.msg = 'não foi possível levar ao quadro: ' + esc(r.error.message); return bancPintar(); }
+  BANC.previa = null; BANC.msg = `Contrato ${esc(numero)} no quadro de juros${linha.taxa_mensal == null ? ' (a taxa não foi lida: digite-a)' : ''}. Busque a média do Bacen.`;
+  await bancCarregarMapa(); bancPintar();
+};
+
+/* ---------- quadro "taxas por banco", na lista do módulo: prova de taxa uniforme ---------- */
+let BANC_QUADRO = [];
+async function bancQuadroTaxas(){
+  const r = await sb.from('banc_contrato').select('id,numero,banco,produto,taxa_mensal,media_bacen,data_contrato,averbacao,risco,analise:analise_id(cliente:cliente_id(nome))')
+    .in('produto', BANC_JUROS_PROD).not('taxa_mensal', 'is', null);
+  if (r.error) return `<div class="card"><h2>Taxas por banco</h2><div class="aviso">${esc(BANC_SEM_JUROS)}</div></div>`;
+  const g = new Map();
+  for (const c of r.data || []) { const k = (bancNorm(c.banco) || '(banco não identificado)') + '|' + c.produto;
+    const a = g.get(k) || { banco: c.banco || '(banco não identificado)', produto: c.produto, itens: [] }; a.itens.push(c); g.set(k, a); }
+  BANC_QUADRO = [...g.values()].map(x => { const tx = x.itens.map(c => +c.taxa_mensal), rz = x.itens.map(c => bancJurosConta(c).razao).filter(v => v != null);
+    return { ...x, n: x.itens.length, clientes: new Set(x.itens.map(c => c.analise?.cliente?.nome || c.id)).size,
+      min: Math.min(...tx), max: Math.max(...tx), med: bancMediana(tx), medMedia: bancMediana(x.itens.map(c => c.media_bacen)), medRazao: bancMediana(rz),
+      acima: rz.filter(v => v >= BANC_REGUA).length }; }).sort((a, b) => b.n - a.n);
+  if (!BANC_QUADRO.length) return `<div class="card"><h2>Taxas por banco</h2><p class="nota">Nenhum contrato de empréstimo pessoal ou veículo com taxa no quadro ainda.
+    Conforme os casos entram, este quadro mostra se cada banco cobra a mesma taxa de todos os clientes — a prova de que a taxa não remunera risco nenhum.</p></div>`;
+  return `<div class="card"><h2>Taxas por banco — empréstimo pessoal e veículo</h2>
+    <p class="nota">Todas as análises do escritório juntas. Taxa que quase não varia entre clientes de perfis diferentes derruba a defesa de que o juro alto paga o risco.
+      O quadro copiado sai anonimizado (iniciais do cliente), pronto para anexar à inicial.</p>
+    <table><tr><th>Banco</th><th>Contratos</th><th>Taxa mínima</th><th>Mediana</th><th>Máxima</th><th>Média Bacen (mediana)</th><th>Acima da régua</th><th></th></tr>
+    ${BANC_QUADRO.map((x, i) => `<tr><td><b>${esc(x.banco)}</b><div class="sub">${BANC_PROD[x.produto]} · ${x.clientes} cliente(s)</div></td><td>${x.n}</td>
+      <td>${bancPct(x.min)}</td><td><b>${bancPct(x.med)}</b></td><td>${bancPct(x.max)}</td><td>${bancPct(x.medMedia)}${x.medRazao != null ? `<div class="sub">taxa ≈ ${x.medRazao.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}× a média</div>` : ''}</td>
+      <td>${x.acima} de ${x.n}</td><td><button class="btn" onclick="bancCopiarQuadro(${i})">Copiar quadro</button></td></tr>`).join('')}</table>
+    <p class="sub" style="padding:0 18px 12px" id="bq-st"></p></div>`;
+}
+window.bancCopiarQuadro = async i => {
+  const x = BANC_QUADRO[i]; if (!x) return;
+  const L = [`Contratos de ${BANC_PROD[x.produto].toLowerCase()} do ${x.banco} — ${x.n} contrato(s) de ${x.clientes} cliente(s) distintos`,
+    `Taxa contratada: mínima ${bancPct(x.min)}, mediana ${bancPct(x.med)}, máxima ${bancPct(x.max)}`, '',
+    'Cliente | Contratação | Taxa contratada | Média Bacen do mês | Taxa ÷ média'];
+  for (const c of [...x.itens].sort((a, b) => String(bancDataContrato(a)).localeCompare(String(bancDataContrato(b))))) { const k = bancJurosConta(c);
+    L.push(`${bancIniciais(c.analise?.cliente?.nome)} | ${bancDataContrato(c) ? prevComp(bancDataContrato(c)) : '—'} | ${bancPct(c.taxa_mensal)} | ${bancPct(c.media_bacen)} | ${k.razao != null ? k.razao.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + '×' : '—'}`); }
+  L.push('', 'Fonte das médias: Banco Central do Brasil, SGS. Contratos de clientes do escritório, identificados só pelas iniciais.');
+  const tx = L.join('\n'), st = document.getElementById('bq-st');
+  try { await navigator.clipboard.writeText(tx); st.textContent = 'quadro copiado (anonimizado)'; } catch { prompt('Copie o quadro:', tx); }
+};
+/* BANC-JUROS-FIM */
 /* BANC-PEDIDOS — etapa 3: pedido administrativo a cada banco antes de ajuizar.
    O texto sai do mapa (contratos negados, cartões, descontos em conta); o envio lança na aba
    Prazos os 30 dias de espera; a resposta (ou o silêncio) fica guardada para a inicial. */
@@ -14522,6 +14748,14 @@ function bancPacote(){
     for (const x of M.semContrato) { const f = bancFaixas(x.valores, M.q5); L.push(`- ${x.rubrica}: ${x.n} mês(es); simples ${bancR(f.simples)}, base do dobro ${bancR(f.dobro)}, principal ${bancR(f.principal)}`); } }
   if (M.conta.length) { L.push('\n## Descontos em conta');
     for (const x of M.conta) L.push(`- ${BANC_CAT_NOME[x.cat]}: ${x.n} linha(s); 5 anos ${bancR(x.f5.principal)}; 10 anos ${bancR(x.f10.principal)}`); }
+  const juros = BANC.contratos.filter(c => BANC_JUROS_PROD.includes(c.produto));
+  if (juros.length) { L.push('\n## Juros (empréstimo pessoal e veículo)');
+    for (const c of juros) { const k = bancJurosConta(c);
+      L.push(`- ${c.numero} · ${c.banco || '—'} · ${BANC_PROD[c.produto]} · contratação ${br(bancDataContrato(c))} · valor ${bancR(c.valor_emprestado)} · parcela ${bancR(c.parcela)}${c.qtd_parcelas ? ' × ' + c.qtd_parcelas : ''}`
+        + ` · taxa ${bancPct(c.taxa_mensal)}${c.cet_mensal != null ? ` · CET ${bancPct(c.cet_mensal)}` : ''} · média Bacen ${bancPct(c.media_bacen)}${c.serie_bacen ? ` (SGS ${c.serie_bacen}, ${prevComp(c.media_mes)})` : ''}`
+        + `${k.razao != null ? ` · ${k.razao.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}× a média (${k.acima ? 'acima' : 'abaixo'} da régua de ${BANC_REGUA}×)` : ''}`
+        + `${k.excesso ? ` · excesso estimado no contrato ${bancR(k.excesso.total)}` : ''}`
+        + ` · risco concreto: ${(c.risco || []).map(r => BANC_RISCO.find(([x]) => x === r)?.[1] || r).join('; ') || 'nenhum marcado'}${c.obs ? ` · obs: ${c.obs}` : ''}`); } }
   L.push('\n## Ações sugeridas pelo mapa (uma por banco)');
   L.push(M.acoes.length ? M.acoes.map(x => `- ${x.banco}: ${x.itens.join('; ')}`).join('\n') : '- nenhuma (entrevista não marcada)');
   L.push('\n## Pedidos administrativos');

@@ -90,6 +90,12 @@ API; se isso incomodar, o caminho é um teto de gasto na Anthropic, não uma tra
 contratos e trilhas de assinatura eletrônica; devolve a leitura e não grava nada — quem grava
 é a tela, depois de o advogado conferir. Aceita qualquer login válido, como as outras duas.
 
+`media-bacen` (módulo Bancário, revisional de juros) devolve a taxa média mensal de uma série
+do SGS do Banco Central num mês (`{ serie, mes: 'AAAA-MM' }`). Também roda com o login de quem
+chamou, sem chave de serviço: lê e grava só a tabela `banc_media`, que é dado público do Bacen
+(cache, igual para qualquer escritório). Aceita qualquer login válido; não usa segredo nenhum.
+O endereço do Bacen é fixo no código — a série e o mês são validados como números.
+
 Para chamar uma função protegida à mão, use a sessão do escritório (o `access_token` do
 login) no `Authorization`. A chave pública da página **não** serve mais para isso.
 
