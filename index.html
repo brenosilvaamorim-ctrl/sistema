@@ -1383,7 +1383,7 @@ function pintarDetPz(id){
 const PZRES = { favoravel:['ganhamos','good'], parcial:['em parte','ser'], desfavoravel:['perdemos','crit'] };
 const somaDiasIso = (iso, n) => { const d = new Date(String(iso).slice(0,10) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0,10); };
 function blocoAnotacaoPz(p){
-  const id = p.id, ganhou = ['favoravel','parcial'].includes(p.resultado);
+  const id = p.id, ganhou = ['favoravel','parcial'].includes(p.resultado) && !p.prazo_origem_id;
   const origem = p.prazo_origem_id ? (PZLISTA||[]).find(x => x.id === p.prazo_origem_id) : null;
   /* A outra parte costuma ter o mesmo prazo que nós, contado da mesma publicação: o dia
      seguinte ao nosso vencimento é quando já dá para ver se ela recorreu. */
@@ -1418,7 +1418,9 @@ function blocoAnotacaoPz(p){
 window.pintarAcompPz = id => {
   const r = document.getElementById('pz-res-' + id)?.value;
   const cx = document.getElementById('pz-acomp-' + id);
-  if (cx) cx.style.display = ['favoravel','parcial'].includes(r) ? 'block' : 'none';
+  const p0 = (PZLISTA||[]).find(x => x.id === id);
+  // acompanhamento não gera outro acompanhamento
+  if (cx) cx.style.display = ['favoravel','parcial'].includes(r) && !p0?.prazo_origem_id ? 'block' : 'none';
   const bx = document.getElementById('pz-acbaixa-' + id);
   const p = (PZLISTA||[]).find(x => x.id === id);
   if (bx) bx.checked = r === 'favoravel' && p?.situacao === 'confirmado';
