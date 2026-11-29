@@ -13741,6 +13741,7 @@ async function telaBanc(){
       <span class="sub" id="banc-st"></span>
     </div>
   </div>
+  <div class="card" id="banc-atual">${bancBlocoTaxaAtual()}</div>
   ${quadro}
   <div class="card"><h2>Análises</h2>
     ${lista.length ? `<table><tr><th>Cliente</th><th>Caso</th><th>Situação</th><th>Documentos</th><th>Atualizada</th></tr>
@@ -13753,6 +13754,7 @@ async function telaBanc(){
       : '<div class="vazio">Nenhuma análise ainda.</div>'}
   </div></main>` + rodape();
   aplicarRotulos(app);
+  bancAtualizarTaxas();
 }
 
 window.bancNova = async (casoId) => {
@@ -14590,6 +14592,41 @@ window.bancCopiarQuadro = async i => {
   L.push('', 'Fonte das médias: Banco Central do Brasil, SGS. Contratos de clientes do escritório, identificados só pelas iniciais.');
   const tx = L.join('\n'), st = document.getElementById('bq-st');
   try { await navigator.clipboard.writeText(tx); st.textContent = 'quadro copiado (anonimizado)'; } catch { prompt('Copie o quadro:', tx); }
+};
+/* ---------- taxa atual do Bacen, sempre à vista na lista do módulo ----------
+   Ao abrir o Bancário, mostra a média mais recente já divulgada de cada modalidade (o que está
+   guardado em banc_media) e, se a leitura tiver mais de 12 horas, pergunta de novo ao Bacen pela
+   função media-bacen ({ ultima: true }). Serve para a triagem no atendimento: a taxa do contrato
+   do cliente contra a média de hoje e a régua de 1,5 ×. Para a inicial, vale a média do mês da
+   contratação, que fica no quadro de juros de cada análise. */
+const BANC_SERIES_ATUAL = [25464, 29977, 25468, 25466];
+let BANC_ATUAL = {};
+function bancBlocoTaxaAtual(){
+  const linhas = BANC_SERIES_ATUAL.map(s => { const x = BANC_ATUAL[s] || {}, nome = BANC_SERIES.find(([k]) => k === s)?.[1] || '';
+    return `<tr><td><b>${esc(nome)}</b><div class="sub">SGS ${s} · <a class="lnk" target="_blank" href="${BANC_SGS_LINK(s)}">ver a série</a></div></td>
+      <td>${x.taxa != null ? `<b>${bancPct(x.taxa)}</b>` : '—'}</td><td>${x.mes ? prevComp(x.mes) : '—'}</td>
+      <td>${x.taxa != null ? bancPct(x.taxa * BANC_REGUA) : '—'}</td>
+      <td class="sub">${x.erro ? `<span style="color:var(--crit)">${esc(x.erro)}</span>` : x.carregando ? 'consultando o Bacen…' : x.buscado_em ? 'lida em ' + br(x.buscado_em) : ''}</td></tr>`; }).join('');
+  return `<h2>Taxa média atual do Bacen</h2>
+    <p class="nota">Último mês divulgado pelo Banco Central (o Bacen publica com cerca de um mês de atraso). Use para triar no atendimento;
+      na inicial vale a média do mês da contratação, que fica no quadro de juros da análise.</p>
+    <table><tr><th>Modalidade</th><th>Média</th><th>Mês</th><th>Régua (${BANC_REGUA.toLocaleString('pt-BR')} ×)</th><th></th></tr>${linhas}</table>
+    <div class="filtros" style="margin:8px 18px 14px"><button class="btn" onclick="bancAtualizarTaxas(true)">Atualizar agora</button></div>`;
+}
+function bancPintarTaxaAtual(){ const el = document.getElementById('banc-atual'); if (el) el.innerHTML = bancBlocoTaxaAtual(); }
+window.bancAtualizarTaxas = async (forcar) => {
+  const r = await sb.from('banc_media').select('serie,mes,taxa,buscado_em').in('serie', BANC_SERIES_ATUAL).order('mes', { ascending: false });
+  if (!r.error) for (const x of r.data || []) if (!BANC_ATUAL[x.serie]?.mes || BANC_ATUAL[x.serie].mes < x.mes) BANC_ATUAL[x.serie] = { ...x };
+  const velho = s => forcar || !BANC_ATUAL[s]?.buscado_em || Date.now() - new Date(BANC_ATUAL[s].buscado_em) > 12 * 3600e3;
+  const fila = BANC_SERIES_ATUAL.filter(velho);
+  for (const s of fila) BANC_ATUAL[s] = { ...(BANC_ATUAL[s] || {}), carregando: true, erro: null };
+  bancPintarTaxaAtual();
+  await Promise.all(fila.map(async s => {
+    try { const j = await chamarFuncao('media-bacen', { serie: s, ultima: true });
+      BANC_ATUAL[s] = { serie: s, mes: j.mes + '-01', taxa: j.taxa, buscado_em: new Date().toISOString() }; }
+    catch (e) { BANC_ATUAL[s] = { ...(BANC_ATUAL[s] || {}), carregando: false, erro: 'não foi possível consultar: ' + e.message }; }
+  }));
+  bancPintarTaxaAtual();
 };
 /* BANC-JUROS-FIM */
 /* BANC-PEDIDOS — etapa 3: pedido administrativo a cada banco antes de ajuizar.

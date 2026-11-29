@@ -95,6 +95,8 @@ do SGS do Banco Central num mês (`{ serie, mes: 'AAAA-MM' }`). Também roda com
 chamou, sem chave de serviço: lê e grava só a tabela `banc_media`, que é dado público do Bacen
 (cache, igual para qualquer escritório). Aceita qualquer login válido; não usa segredo nenhum.
 O endereço do Bacen é fixo no código — a série e o mês são validados como números.
+Com `{ serie, ultima: true }` devolve o último mês já divulgado — é o que alimenta o painel
+"Taxa média atual do Bacen" na lista do Bancário, que pergunta de novo quando a leitura tem mais de 12 horas.
 
 Para chamar uma função protegida à mão, use a sessão do escritório (o `access_token` do
 login) no `Authorization`. A chave pública da página **não** serve mais para isso.
