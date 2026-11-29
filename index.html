@@ -1289,7 +1289,7 @@ function tabelaPrazos(titulo, nota, itens, podeConfirmar){
 let PZLISTA = [];
 async function telaPrazos(){
   const { data, error } = await sb.from('prazo')
-    .select('id,descricao,providencia,data_fatal,dias,situacao,confianca,trecho_origem,memoria_calculo,processo_id,caso_id,intimacao:intimacao_id(numero_formatado,tribunal_sigla,orgao,link_pje,critico),caso:caso_id(titulo)')
+    .select('id,descricao,providencia,data_fatal,dias,situacao,confianca,trecho_origem,memoria_calculo,processo_id,caso_id,anotacao,resultado,prazo_origem_id,fatal,intimacao:intimacao_id(numero_formatado,tribunal_sigla,orgao,link_pje,critico),caso:caso_id(titulo)')
     .in('situacao',['sugerido','confirmado']).order('data_fatal');
   if(error) return erro(error.message);
   const lista = data||[], sug = lista.filter(p=>p.situacao==='sugerido'), conf = lista.filter(p=>p.situacao==='confirmado');
@@ -1305,7 +1305,7 @@ async function telaPrazos(){
   const rowPz = p => { const r = dias(p.data_fatal), [k,,tx] = sit(r);
     return `<div class="dl-it pzrow${p.id===PZSEL?' sel':''}${p.intimacao?.critico?' critica':''}" data-id="${p.id}" onclick="selPz('${p.id}')" style="cursor:pointer;grid-template-columns:70px minmax(0,1fr) auto">
       <span class="h"><b style="color:var(--ink)">${br(p.data_fatal).slice(0,5)}</b><br><span style="font-size:11px;color:${r<0?'var(--crit)':'var(--i3)'}">${r===0?'hoje':(r<0?'há '+(-r)+'d':'em '+r+'d')}</span></span>
-      <span class="t">${p.intimacao?.critico ? pillCrit(p.intimacao.critico) + ' ' : ''}<b>${esc(p.descricao)}</b>
+      <span class="t">${p.intimacao?.critico ? pillCrit(p.intimacao.critico) + ' ' : ''}${p.resultado ? `<span class="pill ${PZRES[p.resultado][1]}" style="font-size:10.4px;padding:0 6px">${PZRES[p.resultado][0]}</span> ` : ''}<b>${esc(p.descricao)}</b>${p.anotacao ? ' <span title="tem anotação" aria-label="tem anotação">✎</span>' : ''}
         <span class="sub">${p.caso ? esc(p.caso.titulo) : '<span style="color:var(--warn)">sem caso</span>'}${p.intimacao?.tribunal_sigla ? ' · ' + esc(p.intimacao.tribunal_sigla) : ''}</span></span>
       <span class="ac"><span class="pill ${k}" style="font-size:10.6px;padding:1px 7px">${tx}</span></span></div>`; };
   app.innerHTML = menu('prazos') + `
@@ -1365,6 +1365,7 @@ function pintarDetPz(id){
     ${(m.alertas||[]).length ? `<div class="banda ser" style="margin:0 18px 12px">${m.alertas.map(a => '▲ ' + esc(a)).join('<br>')}</div>` : ''}
     ${p.trecho_origem ? `<div style="margin:0 18px 14px"><div class="sub" style="margin:0 0 4px">Trecho lido da intimação</div>
       <div class="q" style="font-size:13px;line-height:1.55;background:var(--s0);border:1px solid var(--ln);border-radius:8px;padding:10px 12px">“${esc(p.trecho_origem)}”</div></div>` : ''}
+    ${blocoAnotacaoPz(p)}
     <div style="padding:0 18px 18px;display:flex;gap:7px;flex-wrap:wrap">
       ${p.situacao === 'sugerido'
         ? `<button class="btn ok" onclick="abrirConfirma('${p.id}')">Conferir e confirmar</button>
@@ -1374,6 +1375,103 @@ function pintarDetPz(id){
       ${p.intimacao?.link_pje ? `<a class="btn" href="${esc(p.intimacao.link_pje)}" target="_blank" rel="noreferrer" style="text-decoration:none">Abrir no PJe</a>` : ''}
     </div>`;
 }
+/* ------------------------------------------- anotação e desfecho do prazo (banco/75)
+   Muito prazo é uma decisão lida — e o que importa guardar é o que ela decidiu. Aqui fica
+   a anotação livre de quem tratou e o resultado. Com decisão favorável, o nosso prazo de
+   recorrer perde a graça e o que importa é o da outra parte: daqui já se cria o prazo de
+   acompanhar o recurso dela, levando a anotação de que ganhamos. */
+const PZRES = { favoravel:['ganhamos','good'], parcial:['em parte','ser'], desfavoravel:['perdemos','crit'] };
+const somaDiasIso = (iso, n) => { const d = new Date(String(iso).slice(0,10) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0,10); };
+function blocoAnotacaoPz(p){
+  const id = p.id, ganhou = ['favoravel','parcial'].includes(p.resultado);
+  const origem = p.prazo_origem_id ? (PZLISTA||[]).find(x => x.id === p.prazo_origem_id) : null;
+  /* A outra parte costuma ter o mesmo prazo que nós, contado da mesma publicação: o dia
+     seguinte ao nosso vencimento é quando já dá para ver se ela recorreu. */
+  const sugestao = somaDiasIso(p.data_fatal, 1);
+  const filhos = (PZLISTA||[]).filter(x => x.prazo_origem_id === id);
+  return `<div style="margin:0 18px 14px;border-top:1px solid var(--ln);padding-top:12px">
+    <div class="sub" style="margin:0 0 6px"><b>Anotações e desfecho</b>${p.prazo_origem_id
+      ? ' · acompanhamento' + (origem ? ' de <a class="lnk" href="javascript:void 0" onclick="selPz(\'' + origem.id + '\')">' + esc(origem.descricao) + '</a>' : ' de outro prazo, já baixado') : ''}</div>
+    <textarea id="pz-anot-${id}" rows="3" style="width:100%;font-size:13px"
+      placeholder="o que a decisão disse, o que ficou combinado, o que conferir…">${esc(p.anotacao || '')}</textarea>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
+      <select id="pz-res-${id}" style="font-size:12.4px" onchange="pintarAcompPz('${id}')">
+        <option value="">— decisão sem desfecho / não é o caso —</option>
+        ${Object.entries(PZRES).map(([k,[r]]) => `<option value="${k}" ${p.resultado === k ? 'selected' : ''}>${r === 'em parte' ? 'ganhamos em parte' : r}</option>`).join('')}
+      </select>
+      <button class="btn ok" onclick="salvarAnotPz('${id}')">Guardar</button>
+      <span class="sub" id="pz-an-st-${id}" style="margin:0"></span>
+    </div>
+    <div id="pz-acomp-${id}" style="display:${ganhou ? 'block' : 'none'};margin-top:10px;background:var(--s0);border:1px solid var(--ln);border-radius:8px;padding:10px 12px">
+      <div class="sub" style="margin:0 0 6px"><b>Acompanhar o recurso da outra parte</b> — cria um prazo de acompanhamento
+        (não peremptório), ligado a este, já com a anotação de que ganhamos.${filhos.length
+          ? '<br>Já existe: ' + filhos.map(f => '<a class="lnk" href="javascript:void 0" onclick="selPz(\'' + f.id + '\')">' + esc(f.descricao) + ' (' + br(f.data_fatal) + ')</a>').join(', ') : ''}</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <label class="sub" style="margin:0">conferir em <input type="date" id="pz-acdata-${id}" value="${sugestao}"></label>
+        <label class="sub" style="margin:0;display:flex;gap:4px;align-items:center">
+          <input type="checkbox" id="pz-acbaixa-${id}" ${p.situacao === 'confirmado' && p.resultado === 'favoravel' ? 'checked' : ''}> dar baixa neste prazo</label>
+        <button class="btn" onclick="criarAcompPz('${id}')">Criar o acompanhamento</button>
+      </div>
+    </div>
+  </div>`;
+}
+window.pintarAcompPz = id => {
+  const r = document.getElementById('pz-res-' + id)?.value;
+  const cx = document.getElementById('pz-acomp-' + id);
+  if (cx) cx.style.display = ['favoravel','parcial'].includes(r) ? 'block' : 'none';
+  const bx = document.getElementById('pz-acbaixa-' + id);
+  const p = (PZLISTA||[]).find(x => x.id === id);
+  if (bx) bx.checked = r === 'favoravel' && p?.situacao === 'confirmado';
+};
+/* Desfecho novo vai também para a linha do tempo do caso: é lá que se lê a história do
+   cliente, e "ganhamos a sentença" é a linha mais importante dela. */
+async function registrarDesfechoPz(p, resultado, anotacao){
+  if (!p.caso_id || !resultado || resultado === p.resultado) return;
+  const rot = { favoravel:'Decisão favorável', parcial:'Decisão favorável em parte', desfavoravel:'Decisão desfavorável' }[resultado];
+  await sb.from('interacao').insert({ escritorio_id: await escritorioId(), caso_id: p.caso_id, tipo: 'anotação',
+    descricao: rot + ' — ' + p.descricao + (anotacao ? '. ' + anotacao : '') });
+}
+window.salvarAnotPz = async id => {
+  const p = (PZLISTA||[]).find(x => x.id === id); if (!p) return;
+  const st = document.getElementById('pz-an-st-' + id);
+  const anotacao = (document.getElementById('pz-anot-' + id)?.value || '').trim() || null;
+  const resultado = document.getElementById('pz-res-' + id)?.value || null;
+  st.style.color = 'var(--i3)'; st.textContent = 'guardando…';
+  const { error } = await sb.from('prazo').update({ anotacao, resultado }).eq('id', id);
+  if (error) { st.style.color = 'var(--crit)'; return st.textContent = 'erro: ' + error.message; }
+  await registrarDesfechoPz(p, resultado, anotacao);
+  Object.assign(p, { anotacao, resultado });
+  st.style.color = 'var(--good)'; st.textContent = 'guardado';
+  const lin = document.querySelector(`.pzrow[data-id="${id}"]`);
+  if (lin) telaPrazos();
+};
+window.criarAcompPz = async id => {
+  const p = (PZLISTA||[]).find(x => x.id === id); if (!p) return;
+  const st = document.getElementById('pz-an-st-' + id);
+  const data = document.getElementById('pz-acdata-' + id)?.value;
+  if (!data) { st.style.color = 'var(--crit)'; return st.textContent = 'escolha o dia de conferir'; }
+  const anotacao = (document.getElementById('pz-anot-' + id)?.value || '').trim() || null;
+  const resultado = document.getElementById('pz-res-' + id)?.value || null;
+  const baixa = document.getElementById('pz-acbaixa-' + id)?.checked;
+  st.style.color = 'var(--i3)'; st.textContent = 'criando…';
+  /* Guarda primeiro o que está na tela deste prazo: o acompanhamento aponta para ele. */
+  const { error: e1 } = await sb.from('prazo').update({ anotacao, resultado,
+    ...(baixa ? { situacao:'cumprido', cumprido_em:new Date().toISOString() } : {}) }).eq('id', id);
+  if (e1) { st.style.color = 'var(--crit)'; return st.textContent = 'erro: ' + e1.message; }
+  await registrarDesfechoPz(p, resultado, anotacao);
+  const ganhou = resultado === 'parcial' ? 'Ganhamos em parte' : 'Ganhamos';
+  const { data: novo, error: e2 } = await sb.from('prazo').insert({
+    escritorio_id: await escritorioId(), caso_id: p.caso_id, processo_id: p.processo_id,
+    descricao: 'Acompanhar recurso da outra parte — ' + p.descricao,
+    providencia: 'Conferir se a outra parte recorreu; se recorreu, contrarrazoar.',
+    data_fatal: data, origem: 'manual', situacao: 'confirmado', confirmado_em: new Date().toISOString(),
+    fatal: false, prazo_origem_id: id, resultado: resultado || 'favoravel',
+    anotacao: ganhou + ' (' + p.descricao + ', vencia ' + br(p.data_fatal) + ').' + (anotacao ? '\n' + anotacao : ''),
+  }).select('id').single();
+  if (e2) { st.style.color = 'var(--crit)'; return st.textContent = 'erro: ' + e2.message; }
+  PZSEL = novo.id;
+  telaPrazos();
+};
 /* Dar baixa pelo painel: some da lista e o painel passa para o próximo. */
 window.riscarPz = async (id, el) => {
   el.disabled = true;
@@ -6617,6 +6715,8 @@ O botão **Conferir e confirmar** abre um painel embaixo da linha, com cinco cam
 O quadro no topo conta quantos prazos estão **sem caso vinculado**, e cada um deles aparece na tabela com uma etiqueta laranja. Isso importa: prazo sem caso não aparece na ficha do cliente, não entra no relatório do caso e não tem como virar peça.
 
 **Confirmados por você.** Marque o quadradinho quando protocolar. O prazo sai do painel e some da agenda. O botão **Editar** abre o mesmo painel, para corrigir a descrição, a data, o caso ou o processo depois.
+
+**Anotações e desfecho.** No painel de cada prazo há um campo livre para anotar o que a decisão disse e o que ficou combinado, e o desfecho dela: *ganhamos*, *ganhamos em parte* ou *perdemos*. O desfecho aparece na lista ao lado do prazo e vai para a linha do tempo do caso. Com decisão favorável, abre-se **Acompanhar o recurso da outra parte**: cria um prazo de acompanhamento (não peremptório) para o dia seguinte ao nosso vencimento — dá para mudar a data —, ligado à decisão e já anotado com o que ganhamos. Marcando *dar baixa neste prazo*, o nosso prazo de recorrer sai do painel no mesmo clique.
 
 **Publicações que chegaram.** Os cartões da triagem, com o texto integral da publicação — não precisa abrir o PJe para ler. Cada cartão diz o que o robô entendeu (prazo, audiência, sem providência, processo não cadastrado) e o quanto confia nisso. Botões: ver a publicação, confirmar o prazo, cadastrar processo, escrever ao cliente, marcar como lida.
 
