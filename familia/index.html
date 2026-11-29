@@ -2,11 +2,17 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Nossa casa</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Jost:wght@400;500&family=Inter:wght@400;500;600;650&display=swap" media="print" onload="this.media='all'">
 <style>
-:root{color-scheme:light;--s0:#f4f3f0;--s1:#fcfcfb;--ln:#e3e1dc;--ink:#0b0b0b;--i2:#52514e;--i3:#78766f;
---good:#0ca30c;--warn:#fab219;--ser:#ec835a;--crit:#d03b3b;--serie:#2a78d6;--hoje:#2a78d6;--presc:#7b3fb0;--taref:#2f8f7f}
-@media(prefers-color-scheme:dark){:root{color-scheme:dark;--s0:#111110;--s1:#1a1a19;--ln:#33332f;--ink:#fff;--i2:#c3c2b7;--i3:#8f8e85;--serie:#3987e5;--presc:#a973dd;--taref:#45b39e}}
-*{box-sizing:border-box}body{margin:0;background:var(--s0);color:var(--ink);font:15px/1.5 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+:root{color-scheme:light;--s0:#ebe7e4;--s1:#f9f7f5;--ln:#ddd6cf;--ink:#2a2520;--i2:#5d5852;--i3:#857e76;
+--good:#4f7d50;--warn:#c08412;--ser:#b0623a;--crit:#b8382f;--serie:#6b4f3b;--hoje:#6b4f3b;--presc:#7a4e8a;--taref:#3f7f72;
+--sh:0 1px 2px rgba(60,40,25,.05),0 4px 16px rgba(60,40,25,.07);
+--disp:"Marcellus",Georgia,serif;--rot:"Jost",ui-sans-serif,sans-serif;--sans:"Inter",ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--s0:#191613;--s1:#231f1b;--ln:#3a332d;--ink:#f1ece6;--i2:#cfc7be;--i3:#978e84;
+--good:#8db98a;--warn:#e3ae45;--ser:#d48b65;--crit:#e0675c;--serie:#c9a27f;--hoje:#c9a27f;--presc:#b98cc9;--taref:#6fbfae;
+--sh:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25)}}
+*{box-sizing:border-box}body{margin:0;background:var(--s0);color:var(--ink);font:15px/1.5 var(--sans)}
 a{color:inherit}
 nav{display:flex;gap:2px;align-items:center;padding:0 20px;background:var(--s1);border-bottom:1px solid var(--ln);
   flex-wrap:wrap;position:sticky;top:0;z-index:9}
@@ -31,10 +37,10 @@ nav a:hover{color:var(--ink)}nav .dir{margin-left:auto;font-size:12.3px;color:va
 .marca .sigla{width:31px;height:31px;border-radius:7px;background:var(--ink);color:var(--s1);display:grid;
   place-items:center;font:600 12.5px/1 ui-sans-serif,sans-serif;letter-spacing:.02em;flex:none}
 .marca img{width:31px;height:31px;object-fit:contain;border-radius:6px;flex:none}
-.marca .nome{font:600 14.2px/1.15 Georgia,'Times New Roman',serif;letter-spacing:.01em;color:var(--ink)}
+.marca .nome{font:400 15.2px/1.15 var(--disp);letter-spacing:.01em;color:var(--ink)}
 .marca .sub2{display:block;font:400 10.5px/1.3 ui-sans-serif,sans-serif;color:var(--i3);
   text-transform:uppercase;letter-spacing:.09em;margin-top:2px}
-h1{font-family:Georgia,'Times New Roman',serif;font-weight:600;letter-spacing:-.005em}
+h1{font-family:var(--disp);font-weight:600;letter-spacing:-.005em}
 footer{max-width:1180px;margin:0 auto;padding:0 18px 40px;color:var(--i3);font-size:11.6px;line-height:1.7}
 footer b{color:var(--i2);font-weight:600}
 main{max-width:1180px;margin:0 auto;padding:24px 18px 70px}
@@ -93,7 +99,7 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 .duas{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
 .duas .card{margin-bottom:0}
 .calnav{display:flex;gap:10px;align-items:baseline;margin-bottom:14px}
-.calnav .mes{font:600 19px/1 Georgia,serif;color:var(--ink);letter-spacing:-.01em}
+.calnav .mes{font:400 20px/1 var(--disp);color:var(--ink);letter-spacing:-.01em}
 .calnav .ano{font-size:15px;color:var(--i3)}
 .calnav .nav{margin-left:auto;display:flex;gap:6px}
 .calnav .nav button{border:1px solid var(--ln);background:var(--s1);color:var(--i2);border-radius:7px;
@@ -190,6 +196,20 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 .tl.fut .tlponto::before{background:var(--ser,#b45309)}
 .tlcorpo{padding:7px 0 11px 6px;border-bottom:1px solid var(--lin)}
 .tlcorpo b{display:block;margin-top:2px}
+/* ---- pele 11/2026, a mesma da tela do escritório: paleta da marca, cartões com sombra em vez
+   de linha, títulos na Marcellus e rótulos em caixa alta espaçada ---- */
+.card,.tile,.kpi{border:0;box-shadow:var(--sh)}
+.card{border-radius:14px}.tile{border-radius:12px}.kpi{border-radius:14px}
+.card>h2{font:500 12px/1.35 var(--rot);letter-spacing:.15em;text-transform:uppercase;color:var(--i2);margin-top:17px}
+.card>h2 *{font-family:var(--sans);letter-spacing:normal;text-transform:none}
+th{font-family:var(--rot);font-weight:500;letter-spacing:.12em}
+.coluna{border:0;background:color-mix(in srgb,var(--s0) 55%,var(--s1));border-radius:14px}
+.cartao{background:var(--s1);border:0;box-shadow:var(--sh);border-radius:11px}
+.login{border:0;box-shadow:var(--sh)}
+.marca .sigla{background:var(--serie);color:var(--s1)}
+.marca .nome{font:400 13.6px/1.15 var(--disp);letter-spacing:.08em;text-transform:uppercase;color:var(--i2)}
+h1{font-family:var(--disp);font-weight:400;letter-spacing:.01em}
+.abas button.on{border-bottom-color:var(--serie)}
 </style></head><body>
 <div id="app"><div class="vazio">Carregando…</div></div>
 <script>
@@ -222,7 +242,7 @@ const numOuNulo = v => { const t = String(v ?? '').replace(/\./g,'').replace(','
 
 function telaLogin(msg){
   app.innerHTML = `<div class="login">
-    <h1 style="font-family:Georgia,'Times New Roman',serif">Nossa casa</h1>
+    <h1>Nossa casa</h1>
     <p>As contas da casa e a obra. Entre com seu e-mail — enviamos um link de acesso,
       sem senha para decorar.</p>
     <input id="em" type="email" placeholder="seu@email.com" autocomplete="email">
