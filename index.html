@@ -3027,6 +3027,33 @@ window.moverLead = async (id, etapa) => {
    Depois da consulta vem a parte que trava mais caso: a pessoa some porque não
    sabe o que mandar. O painel monta a lista, deixa editar e manda pelo mesmo
    número da assistente — sem sair do quadro e sem copiar e colar. */
+/* A lista de documentos por área (11/2026). Antes o painel só sabia pedir documento
+   de servidor público, e só depois da consulta. Mas a pessoa que chega já pode ir
+   juntando papel enquanto espera — e cada área pede uma coisa. A lista agora sai das
+   mesmas listas da tela Documentos (checklist_modelo), escolhida pela área do lead:
+   primeiro pelo tipo de caso daquela área que aponta uma lista, depois pelo nome da
+   lista. A lista de servidor, que depende do assunto da ficha, continua como opção. */
+let DOCSMODELOS = null, DOCSTIPOS = [];   // carregados na primeira vez que o painel abre
+let DOCSESCOLHA = {};                     // lead_id -> lista escolhida no painel
+const semAcDocs = t => String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();
+function listaDaArea(areaNome){
+  const a = semAcDocs(areaNome);
+  if (!a) return null;
+  const tem = id => (DOCSMODELOS||[]).some(m => m.id === id);
+  const t = DOCSTIPOS.find(x => x.checklist_id && tem(x.checklist_id) && semAcDocs(x.area) === a)
+         || DOCSTIPOS.find(x => x.checklist_id && tem(x.checklist_id) && x.area
+              && (semAcDocs(x.area).includes(a) || a.includes(semAcDocs(x.area))));
+  if (t) return t.checklist_id;
+  const m = (DOCSMODELOS||[]).find(x => semAcDocs(x.nome).includes(a) || a.includes(semAcDocs(x.nome)));
+  if (m) return m.id;
+  /* Nomes diferentes para a mesma coisa ("Trabalhista" e "Lista trabalhista — rescisão"):
+     vale uma palavra comum com mais de quatro letras. */
+  const pal = a.split(/[^a-z]+/).filter(p => p.length > 4);
+  const m2 = (DOCSMODELOS||[]).find(x => pal.some(p => semAcDocs(x.nome).includes(p.slice(0, 6))));
+  if (m2) return m2.id;
+  if (/servidor|concurso|administrativ|disciplinar|\bpad\b/.test(a)) return 'servidor';
+  return null;
+}
 window.abrirDocs = async (id) => {
   const cx = document.getElementById('dc' + id);
   if (!cx) return;
@@ -3034,39 +3061,99 @@ window.abrirDocs = async (id) => {
   cx.style.display = 'block';
   cx.innerHTML = '<div class="sub" style="margin:0">carregando…</div>';
 
-  /* O assunto fica na ficha da triagem e decide quais documentos vêm marcados.
+  if (DOCSMODELOS === null) {
+    const [ml, tp] = await Promise.all([
+      sb.from('checklist_modelo').select('id,nome,itens').eq('ativo', true).order('ordem'),
+      sb.from('tipo_caso').select('area,checklist_id').eq('ativo', true),
+    ]);
+    DOCSMODELOS = (ml.data||[]).map(m => ({ ...m, itens: Array.isArray(m.itens) ? m.itens : [] }));
+    DOCSTIPOS = tp.data || [];
+  }
+  /* O assunto fica na ficha da triagem e decide quais documentos de servidor vêm marcados.
      Buscado só agora: carregar a ficha de todos os leads encheria a tela à toa. */
   if (DOCSASSUNTO[id] === undefined) {
     const { data } = await sb.from('ficha').select('respostas').eq('lead_id', id)
       .order('criado_em', { ascending: false }).limit(1).maybeSingle();
     DOCSASSUNTO[id] = data?.respostas?.assunto ?? null;
   }
-  const assunto = DOCSASSUNTO[id];
-  // Sem assunto na ficha, marca só os comuns: pedir documento que não serve
-  // cansa a pessoa e atrasa o que importa.
-  const grupo = assunto == null ? null
-    : (ASSUNTO_PROCEDIMENTO_DOCS.includes(assunto) ? 'procedimento' : 'direito');
+  if (DOCSESCOLHA[id] === undefined) {
+    const l = LEADS.find(x => x.id === id);
+    DOCSESCOLHA[id] = listaDaArea(l?.area_nome) || '';
+  }
+  pintarDocsLead(id);
+};
+window.trocarListaDocs = (id, v) => { DOCSESCOLHA[id] = v; pintarDocsLead(id); };
 
+function pintarDocsLead(id){
+  const cx = document.getElementById('dc' + id); if (!cx) return;
+  const l = LEADS.find(x => x.id === id);
+  const escolha = DOCSESCOLHA[id] || '';
   const linha = (txt, marcado) => `<label style="display:flex;gap:6px;align-items:flex-start;margin-bottom:4px">
     <input type="checkbox" class="dc-item-${id}" value="${esc(txt)}" ${marcado ? 'checked' : ''}>
     <span class="sub" style="margin:0">${esc(txt)}</span></label>`;
 
-  cx.innerHTML = `
-    <div class="sub" style="margin:0 0 6px">${assunto
+  let corpo, aviso;
+  if (escolha === 'servidor') {
+    const assunto = DOCSASSUNTO[id];
+    // Sem assunto na ficha, marca só os comuns: pedir documento que não serve
+    // cansa a pessoa e atrasa o que importa.
+    const grupo = assunto == null ? null
+      : (ASSUNTO_PROCEDIMENTO_DOCS.includes(assunto) ? 'procedimento' : 'direito');
+    aviso = assunto
       ? 'Assunto na ficha: <b>' + esc(assunto) + '</b>. Marquei o que costuma valer para esse caso.'
-      : 'A ficha não diz o assunto, então marquei só os documentos comuns.'}</div>
-    ${DOCS.comuns.map(t => linha(t, true)).join('')}
-    ${DOCS.procedimento.map(t => linha(t, grupo === 'procedimento')).join('')}
-    ${DOCS.direito.map(t => linha(t, grupo === 'direito')).join('')}
+      : 'A ficha não diz o assunto, então marquei só os documentos comuns.';
+    corpo = DOCS.comuns.map(t => linha(t, true)).join('')
+      + DOCS.procedimento.map(t => linha(t, grupo === 'procedimento')).join('')
+      + DOCS.direito.map(t => linha(t, grupo === 'direito')).join('');
+  } else if (escolha) {
+    const m = (DOCSMODELOS||[]).find(x => x.id === escolha);
+    const itens = (m?.itens||[]).filter(it => (it.t||'').trim());
+    aviso = l?.area_nome
+      ? 'Lista da área <b>' + esc(l.area_nome) + '</b>. Desmarque o que não servir para este caso.'
+      : 'Desmarque o que não servir para este caso.';
+    corpo = itens.length ? itens.map(it => linha(it.t.trim() + (it.obs ? ' (' + it.obs.trim() + ')' : ''), true)).join('')
+      : '<div class="sub" style="margin:0 0 4px">Esta lista está vazia. Complete-a na tela Documentos.</div>';
+  } else {
+    aviso = (l?.area_nome
+      ? 'Não há lista para a área <b>' + esc(l.area_nome) + '</b>.'
+      : 'O lead ainda não tem área.')
+      + ' Escolha uma lista acima ou monte na tela <a class="lnk" href="#/documentos">Documentos</a>; por ora, só o básico.';
+    corpo = ['RG e CPF', 'Comprovante de residência'].map(t => linha(t, true)).join('');
+  }
+
+  cx.innerHTML = `
+    <select onchange="trocarListaDocs('${id}', this.value)" style="font-size:11.4px;width:100%;margin-bottom:6px">
+      <option value="">— só o básico —</option>
+      ${(DOCSMODELOS||[]).map(m => `<option value="${m.id}" ${escolha === m.id ? 'selected' : ''}>${esc(m.nome)}</option>`).join('')}
+      <option value="servidor" ${escolha === 'servidor' ? 'selected' : ''}>Servidor público (pelo assunto da ficha)</option>
+    </select>
+    <div class="sub" style="margin:0 0 6px">${aviso}</div>
+    ${corpo}
     <input type="text" id="dc-extra-${id}" placeholder="outro documento (separe por vírgula)"
            style="font-size:11.4px;width:100%;margin-top:4px">
     <div class="sub" style="margin:6px 0 0">${LEADCONV[id]
       ? 'Vai pelo WhatsApp do escritório, na conversa que já existe.'
       : 'Esta pessoa não tem conversa aberta com a assistente: o texto abre no WhatsApp para você enviar.'}</div>
-    <div style="margin-top:6px;display:flex;gap:6px;align-items:center">
+    <div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
       <button class="btn ok" style="font-size:11.4px;padding:4px 8px"
         onclick="enviarDocs('${id}')">${LEADCONV[id] ? 'Enviar a lista' : 'Abrir no WhatsApp'}</button>
+      <button class="btn" style="font-size:11.4px;padding:4px 8px"
+        onclick="copiarDocs('${id}')">Copiar o texto</button>
       <span class="sub" id="dc-st-${id}" style="margin:0"></span></div>`;
+}
+function itensDocs(id){
+  const marcados = [...document.querySelectorAll('.dc-item-' + id)]
+    .filter(c => c.checked).map(c => c.value);
+  const extra = (document.getElementById('dc-extra-' + id)?.value || '')
+    .split(',').map(t => t.trim()).filter(Boolean);
+  return [...marcados, ...extra];
+}
+window.copiarDocs = async (id) => {
+  const st = document.getElementById('dc-st-' + id);
+  const itens = itensDocs(id);
+  if (!itens.length) { if (st) { st.style.color = 'var(--crit)'; st.textContent = ' marque ao menos um documento'; } return; }
+  try { await navigator.clipboard.writeText(textoDocs(id, itens)); if (st) { st.style.color = 'var(--good)'; st.textContent = ' copiado'; } }
+  catch { if (st) { st.style.color = 'var(--crit)'; st.textContent = ' o navegador não deixou copiar'; } }
 };
 
 /* Monta o texto a partir do que ficou marcado. A primeira pessoa do singular é a do
@@ -3082,11 +3169,7 @@ function textoDocs(id, itens) {
 
 window.enviarDocs = async (id) => {
   const st = document.getElementById('dc-st-' + id);
-  const marcados = [...document.querySelectorAll('.dc-item-' + id)]
-    .filter(c => c.checked).map(c => c.value);
-  const extra = (document.getElementById('dc-extra-' + id)?.value || '')
-    .split(',').map(t => t.trim()).filter(Boolean);
-  const itens = [...marcados, ...extra];
+  const itens = itensDocs(id);
   if (!itens.length) { if (st) { st.style.color = 'var(--crit)'; st.textContent = ' marque ao menos um documento'; } return; }
 
   const texto = textoDocs(id, itens);
@@ -3118,8 +3201,10 @@ window.enviarDocs = async (id) => {
      guarda o que foi pedido, para a próxima pessoa que abrir o cartão saber. */
   const resumo = [(l?.resumo || ''), 'Documentos pedidos em ' + br(new Date().toISOString()) + ': ' + itens.join('; ')]
     .filter(Boolean).join('\n');
+  /* Pedir cedo não pode fazer o lead voltar: quem já está na proposta fica onde está. */
+  const etapa = ['novo','contatado','consulta','documentos'].includes(l?.etapa) ? 'documentos' : l?.etapa;
   const { error } = await sb.from('lead').update({
-    etapa: 'documentos', resumo, atualizado_em: new Date().toISOString(),
+    etapa, resumo, atualizado_em: new Date().toISOString(),
   }).eq('id', id);
   if (error) { if (st) { st.style.color = 'var(--crit)'; st.textContent = ' ' + error.message; } return; }
   telaCaptacao();
@@ -3353,9 +3438,9 @@ function cartaoLead(l){
         onclick="abrirConsulta('${l.id}')">${LEADEV[l.id] ? 'Remarcar' : 'Marcar consulta'}</button>
       ${LEADEV[l.id] ? `<button class="btn" style="font-size:11.4px;padding:4px 8px"
         onclick="desmarcarConsulta('${l.id}')">Desmarcar</button>` : ''}
-      ${['consulta','documentos'].includes(l.etapa) ? `<button class="btn" style="font-size:11.4px;padding:4px 8px"
-        title="monta a lista de documentos e manda pelo WhatsApp, pelo mesmo número da assistente"
-        onclick="abrirDocs('${l.id}')">Pedir documentos</button>` : ''}
+      <button class="btn" style="font-size:11.4px;padding:4px 8px"
+        title="monta a lista de documentos pela área do lead e manda pelo WhatsApp, pelo mesmo número da assistente"
+        onclick="abrirDocs('${l.id}')">Pedir documentos</button>
     </div>
     ${(() => { const e = LEADEV[l.id] || null; const d = e ? String(e.inicio) : '';
       return `<div id="cs${l.id}" style="display:none;margin-top:8px;border-top:1px solid var(--ln);padding-top:8px">
@@ -6649,6 +6734,8 @@ O funil de quem chega: novo contato, em análise, proposta, fechado, perdido. Qu
 **Viabilidade** — em cada cartão, o botão abre a triagem: dentro do prazo (3), prova documental (3), testemunha (1), a outra parte tem como pagar (2), relato coerente (1). Sai uma nota de 0 a 10 no cartão. Serve para decidir o que aceitar e para saber, depois, o que dava certo e o que não dava.
 
 **Marcar consulta** — no cartão do lead, o botão pede dia, hora, onde e, se for por vídeo, o link. A consulta entra na **Agenda** como compromisso e vai junto para o Google; o lead passa sozinho para a etapa *Consulta marcada* e o retorno vira o dia dela. *Remarcar* muda a data no mesmo compromisso, sem criar outro; *Desmarcar* tira da agenda. Na Agenda, esse item aparece como "consulta de captação" e não é contado entre os itens soltos — ele ainda não tem caso porque a pessoa ainda não é cliente. Quando ela fecha, a consulta segue para o caso, junto com a ficha de atendimento.
+
+**Pedir documentos** — em qualquer etapa, o botão monta a lista pela **área** do lead: usa a lista que o tipo de caso daquela área aponta ou, na falta, a lista da tela **Documentos** com o nome da área. Dá para trocar de lista, desmarcar o que não serve e acrescentar outro documento. Sai pelo WhatsApp da assistente quando há conversa aberta; senão abre o WhatsApp com o texto pronto, ou *Copiar o texto*. O lead passa para *Análise de documentação* (quem já está na proposta fica onde está) e o que foi pedido fica anotado no resumo. A lista de servidor público, que marca os documentos pelo assunto da ficha, segue como opção.
 
 Registre o contato **na hora em que a pessoa chama**. Sem isso a métrica de origem não existe.
 
