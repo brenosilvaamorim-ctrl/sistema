@@ -3139,6 +3139,16 @@ let DOCSFICHATXT = {};                    // lead_id -> respostas da ficha em te
 const semAcDocs = t => String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();
 /* palavra do nome da lista → o que, no resumo ou na ficha do lead, aponta para ela (texto já sem acento) */
 const DOCS_PISTAS = [
+  // servidor (o PAD primeiro: "demissão" e "salário" juntos é processo disciplinar; e a licença
+  // antes da remuneração, para "aposentadoria" de servidor não cair na lista do INSS)
+  ['pad', /\bpad\b|processo (administrativo )?disciplinar|sindicancia|demiss|exonera|suspens|advertencia|acumul|reintegr|abandono de cargo|portaria de instaura/],
+  ['licenca', /licenca|remocao|afastamento|aposentadoria|abono|readapta|transferencia|horario especial|reducao de jornada/],
+  ['remuneracao', /salario|remunera|vencimento|adicional|gratifica|progress|promoc|piso|diferenca|desconto|reajuste|quinquenio|anuenio|retroativ/],
+  // concurso (as cotas antes da eliminação: a heteroidentificação elimina, mas é caso de cota)
+  ['cotas', /\bcotas?\b|heteroidentific|pard[oa]|negr[oa]|pret[oa]|\bpcd\b|deficien|autodeclara/],
+  ['preteri', /preteri|nomea|cadastro de reserva|aprovad\w* (e|mas) nao|contrata\w* temporari|terceiriz|lista de espera|fora das vagas/],
+  ['anulacao', /questa?o|questoes|gabarito|anula|correcao|redacao|prova discursiva|recurso (da|contra a) banca/],
+  ['eliminacao', /elimin|inapt|reprova|\btaf\b|teste fisico|psicotec|avaliacao psicolog|inspecao de saude|exame medico|investigacao social|tatuag|altura|limite de idade/],
   // trabalhista
   ['indireta', /rescisao indireta|salario atrasad|atras\w* (o |do |de )?salario|fgts nao (foi )?deposit|nao deposit/],
   ['vinculo', /sem (carteira|registro)|carteira nao assinad|nao assin\w* a carteira|informal|vinculo|por fora/],
@@ -3213,6 +3223,9 @@ function listaDaArea(areaNome, texto){
   const pal = a.split(/[^a-z]+/).filter(p => p.length > 4);
   const m2 = (DOCSMODELOS||[]).find(x => pal.some(p => semAcDocs(x.nome).includes(p.slice(0, 6))));
   if (m2) return escolherNoGrupo(docsDoGrupo(grupoDocs(m2)), a, texto, m2.id);
+  /* Área de palavra curta ("PAD"): vale a lista que tem a palavra inteira no nome. */
+  const m3 = (DOCSMODELOS||[]).find(x => new RegExp('\\b' + a.replace(/[^a-z0-9 ]/g, '') + '\\b').test(semAcDocs(x.nome)));
+  if (m3) return escolherNoGrupo(docsDoGrupo(grupoDocs(m3)), a, texto, m3.id);
   if (/servidor|concurso|administrativ|disciplinar|\bpad\b/.test(a)) return 'servidor';
   return null;
 }
@@ -6902,7 +6915,7 @@ O funil de quem chega: novo contato, em análise, proposta, fechado, perdido. Qu
 
 **Marcar consulta** — no cartão do lead, o botão pede dia, hora, onde e, se for por vídeo, o link. A consulta entra na **Agenda** como compromisso e vai junto para o Google; o lead passa sozinho para a etapa *Consulta marcada* e o retorno vira o dia dela. *Remarcar* muda a data no mesmo compromisso, sem criar outro; *Desmarcar* tira da agenda. Na Agenda, esse item aparece como "consulta de captação" e não é contado entre os itens soltos — ele ainda não tem caso porque a pessoa ainda não é cliente. Quando ela fecha, a consulta segue para o caso, junto com a ficha de atendimento.
 
-**Pedir documentos** — em qualquer etapa, o botão monta a lista pela **área** do lead: usa a lista que o tipo de caso daquela área aponta ou, na falta, a lista da tela **Documentos** com o nome da área. Quando a área tem várias listas, como o Previdenciário (uma por benefício: aposentadoria, incapacidade, BPC/LOAS, rural, pensão e reclusão, salário-maternidade), vem a do benefício que o resumo ou a ficha do lead mencionam; sem pista, vem a primeira, e o painel avisa para conferir. O mesmo vale para o Cível (consumidor, negativação, plano de saúde, voo, família, trânsito, cobrança de dívida — a área *Consumidor* também cai nesse grupo), para o Bancário (empréstimo consignado, cartão RMC/RCC, descontos em conta, juros e financiamento, golpe) e para o Trabalhista, com uma lista por tipo de caso (verbas rescisórias, vínculo, horas extras, insalubridade e periculosidade, assédio, rescisão indireta); a área *Reclamada* recebe a lista da defesa da empresa. O que agrupa as listas é o começo do nome, antes do travessão: "Trabalhista — …", "Previdenciário — …". Dá para trocar de lista, desmarcar o que não serve e acrescentar outro documento. Sai pelo WhatsApp da assistente quando há conversa aberta; senão abre o WhatsApp com o texto pronto, ou *Copiar o texto*. O lead passa para *Análise de documentação* (quem já está na proposta fica onde está) e o que foi pedido fica anotado no resumo. A lista de servidor público, que marca os documentos pelo assunto da ficha, segue como opção.
+**Pedir documentos** — em qualquer etapa, o botão monta a lista pela **área** do lead: usa a lista que o tipo de caso daquela área aponta ou, na falta, a lista da tela **Documentos** com o nome da área. Quando a área tem várias listas, como o Previdenciário (uma por benefício: aposentadoria, incapacidade, BPC/LOAS, rural, pensão e reclusão, salário-maternidade), vem a do benefício que o resumo ou a ficha do lead mencionam; sem pista, vem a primeira, e o painel avisa para conferir. O mesmo vale para Concurso (geral, eliminação, preterição, anulação de questão, cotas), Servidor (remuneração, licença e aposentadoria, PAD — a área *PAD* cai direto nesta), o Cível (consumidor, negativação, plano de saúde, voo, família, trânsito, cobrança de dívida — a área *Consumidor* também cai nesse grupo), para o Bancário (empréstimo consignado, cartão RMC/RCC, descontos em conta, juros e financiamento, golpe) e para o Trabalhista, com uma lista por tipo de caso (verbas rescisórias, vínculo, horas extras, insalubridade e periculosidade, assédio, rescisão indireta); a área *Reclamada* recebe a lista da defesa da empresa. O que agrupa as listas é o começo do nome, antes do travessão: "Trabalhista — …", "Previdenciário — …". Dá para trocar de lista, desmarcar o que não serve e acrescentar outro documento. Sai pelo WhatsApp da assistente quando há conversa aberta; senão abre o WhatsApp com o texto pronto, ou *Copiar o texto*. O lead passa para *Análise de documentação* (quem já está na proposta fica onde está) e o que foi pedido fica anotado no resumo. A lista de servidor público, que marca os documentos pelo assunto da ficha, segue como opção.
 
 Registre o contato **na hora em que a pessoa chama**. Sem isso a métrica de origem não existe.
 
