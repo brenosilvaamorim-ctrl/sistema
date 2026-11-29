@@ -98,6 +98,36 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 .bar .val{text-align:right;font-variant-numeric:tabular-nums;color:var(--ink);font-weight:600;white-space:nowrap}
 .duas{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
 .duas .card{margin-bottom:0}
+/* Anotar gasto (11/2026): a tela de quem só quer anotar. Botões e letras grandes, para o dedo
+   e para quem não lida bem com formulário. */
+.an-h1{font:400 30px/1.15 var(--disp);margin:4px 0 4px}
+.an-sub{color:var(--i2);font-size:16px;margin:0 0 18px}
+.an-grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;padding:16px 18px 18px}
+.an-bt{display:flex;flex-direction:column;align-items:center;gap:6px;padding:18px 10px;border-radius:14px;
+  border:2px solid var(--ln);background:var(--s0);color:var(--ink);font:600 17px/1.2 var(--sans);cursor:pointer}
+.an-bt .em{font-size:34px;line-height:1}
+.an-bt:hover{border-color:var(--i3)}.an-bt.on{border-color:var(--good);background:var(--s1)}
+.an-passo{padding:4px 18px 20px}
+.an-passo label{display:block;font-size:17px;font-weight:600;margin:12px 0 6px}
+.an-valor{width:100%;font-size:32px;padding:12px 14px;border-radius:12px;border:2px solid var(--ln);background:var(--s0);color:var(--ink)}
+.an-desc{width:100%;font-size:17px;padding:12px 14px;border-radius:12px;border:2px solid var(--ln);background:var(--s0);color:var(--ink)}
+.an-pronto{width:100%;margin-top:16px;padding:16px;border-radius:14px;border:0;background:var(--good);color:#fff;
+  font:650 20px/1 var(--sans);cursor:pointer}
+.an-voltar{width:100%;margin-top:8px;padding:12px;border-radius:12px;border:1px solid var(--ln);background:none;
+  color:var(--i2);font:500 16px/1 var(--sans);cursor:pointer}
+.an-ok{margin:0 0 16px;padding:14px 16px;border-radius:12px;background:var(--s1);border:2px solid var(--good);
+  font-size:17px;color:var(--ink)}
+.an-arq{display:block;text-align:center;margin:4px 18px 8px;padding:16px;border-radius:14px;border:2px dashed var(--i3);
+  font:600 17px/1.3 var(--sans);cursor:pointer;color:var(--ink)}
+.an-arq input{display:none}
+.an-frase{font-size:18px;padding:14px 18px 4px;margin:0}
+.an-cat{padding:10px 18px;border-top:1px solid var(--ln)}
+.an-cat .t{display:flex;justify-content:space-between;gap:8px;font-size:16px}
+.an-cat .trilho{background:var(--ln);height:14px;border-radius:7px;overflow:hidden;margin:6px 0 3px}
+.an-cat .barra{height:100%;border-radius:7px}
+.an-cat .s{font-size:14px;color:var(--i2)}
+.an-lanc{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 18px;border-top:1px solid var(--ln);font-size:16px}
+.an-lanc .x{padding:8px 12px;border-radius:10px;border:1px solid var(--ln);background:none;color:var(--crit);font:500 14px/1 var(--sans);cursor:pointer}
 .calnav{display:flex;gap:10px;align-items:baseline;margin-bottom:14px}
 .calnav .mes{font:400 20px/1 var(--disp);color:var(--ink);letter-spacing:-.01em}
 .calnav .ano{font-size:15px;color:var(--i3)}
@@ -300,7 +330,7 @@ function telaLogin(msg){
   };
 }
 
-const MENUCASA = [['dinheiro','Dinheiro'],['casa','A casa'],['familia','Quem somos']];
+const MENUCASA = [['anotar','Anotar gasto'],['dinheiro','Dinheiro'],['casa','A casa'],['familia','Quem somos']];
 const ICS = {
   dia:'<path d="M3 9h18M7 3v4M17 3v4"/><rect x="3" y="5" width="18" height="16" rx="3"/>',
   pes:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .7 3.2 2.4 3.5 5.2"/>',
@@ -308,12 +338,13 @@ const ICS = {
   esc:'<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   con:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>',
   din:'<path d="M12 3v18M17 7.5c-.8-1.5-2.6-2.5-5-2.5-2.8 0-4.5 1.4-4.5 3.4 0 4.6 10 2.3 10 7 0 2-1.9 3.6-5 3.6-2.6 0-4.5-1-5.4-2.6"/>',
+  lap:'<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   casa:'<path d="M3 11 12 4l9 7v8.5A1.5 1.5 0 0 1 19.5 21h-15A1.5 1.5 0 0 1 3 19.5z"/><path d="M9.5 21v-6h5v6"/>',
 };
 const icone = (k, cor) => `<span class="ic" style="--c:${cor}"><svg viewBox="0 0 24 24">${ICS[k]}</svg></span>`;
 /* Menu lateral (11/2026), como o do escritório. São só três telas, então sem grupos: cada uma
    com seu ícone. */
-const MENUCASA_IC = { dinheiro:['din','var(--good)'], casa:['casa','var(--warn)'], familia:['pes','var(--taref)'] };
+const MENUCASA_IC = { anotar:['lap','var(--serie)'], dinheiro:['din','var(--good)'], casa:['casa','var(--warn)'], familia:['pes','var(--taref)'] };
 window.addEventListener('hashchange', () => document.body.classList.remove('menu-aberto'));
 function menu(atual){
   document.body.classList.add('com-menu');
@@ -1488,6 +1519,137 @@ async function telaPessoal(){
 }
 function gastoProjTotal(id){ return PES.__projTot?.[id] ?? 0; }
 
+/* ============================================================ ANOTAR GASTO
+   A porta de quem só quer anotar o que gastou (11/2026). A tela Dinheiro serve a quem
+   administra: financiamento, distribuição, metas. Para a Amanda, aquilo era uma página
+   comprida, com "saída", "projeto" e "categoria" no meio do caminho. Aqui são três toques:
+   o tipo de gasto, o valor, Pronto. A data é a de hoje.
+   As categorias de dia a dia nascem na primeira vez em que são usadas, como "variável" e
+   "de saída" — o mesmo que se faria à mão na tela Dinheiro. Mandar fatura ou extrato continua
+   aqui, com o mesmo leitor da tela Dinheiro: nada entra sem conferir. */
+const ANOT_PADRAO = [['Mercado','🛒'],['Farmácia','💊'],['Combustível','⛽'],['Casa','🏠'],
+                     ['Comer fora','🍽️'],['Outros','✏️']];
+let ANOT = { cat:null, msg:'' };
+const hojeLocal = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10); };
+/* "1.234,56", "150,5" ou "150.50" — o teclado do celular manda vírgula. */
+const lerValor = t => { t = String(t||'').trim().replace(/[R$\s]/g,'');
+  if (t.includes(',')) t = t.replace(/\./g,'').replace(',','.');
+  const n = Number(t); return n > 0 ? Math.round(n*100)/100 : null; };
+function botoesAnotar(){
+  const norm = x => (x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();
+  const lista = ANOT_PADRAO.map(([nome, em]) => ({ nome, em, cat: PES.cats.find(c => c.tipo !== 'entrada' && norm(c.nome) === norm(nome)) }));
+  /* As outras categorias de dia a dia que alguém já criou também viram botão. */
+  PES.cats.filter(c => c.tipo !== 'entrada' && c.grupo === 'variavel' && !lista.some(b => b.cat?.id === c.id))
+    .forEach(c => lista.splice(lista.length-1, 0, { nome: c.nome, em:'🏷️', cat: c }));
+  return lista;
+}
+async function telaAnotar(){
+  PESMES = hojeLocal().slice(0,7);
+  await carregarPessoal();
+  pintarAnotar();
+}
+function pintarAnotar(){
+  const bts = botoesAnotar();
+  const eu = FAM.membros.find(m => m.usuario_auth === FAM.uid);
+  const sel = ANOT.cat !== null ? bts[ANOT.cat] : null;
+  const saidas = PES.lancs.filter(l => l.tipo === 'saida');
+  const total = saidas.reduce((a,l) => a + Number(l.valor), 0);
+  const porCat = {};
+  saidas.forEach(l => { const k = l.categoria_id || ''; porCat[k] = (porCat[k]||0) + Number(l.valor); });
+  const linhasCat = PES.cats.filter(c => c.tipo !== 'entrada' && (porCat[c.id] || Number(c.teto_mensal)))
+    .map(c => ({ nome: c.nome, g: porCat[c.id]||0, teto: Number(c.teto_mensal||0) }));
+  if (porCat['']) linhasCat.push({ nome: 'Sem tipo ainda', g: porCat[''], teto: 0 });
+  linhasCat.sort((a,b) => b.g - a.g);
+  const maior = Math.max(1, ...linhasCat.map(x => x.g));
+  const nomeMes = mesBr(PESMES).split(' de ')[0];
+
+  app.innerHTML = menu('anotar') + `
+  <main style="max-width:640px">
+  <h1 class="an-h1">${eu?.nome ? 'Olá, ' + esc(eu.nome) + '!' : 'Anotar um gasto'}</h1>
+  <p class="an-sub">${sel ? 'Agora, quanto foi?' : 'Toque no tipo de gasto.'}</p>
+  ${ANOT.msg ? `<div class="an-ok">${ANOT.msg}</div>` : ''}
+
+  <div class="card">
+  ${sel ? `<div class="an-passo">
+      <div class="an-bt on" style="flex-direction:row;justify-content:center;cursor:default"><span class="em">${sel.em}</span>${esc(sel.nome)}</div>
+      <label for="an-valor">Quanto foi?</label>
+      <input id="an-valor" class="an-valor" inputmode="decimal" placeholder="R$ 0,00" autocomplete="off"
+        onkeydown="if(event.key==='Enter')salvarAnotar()">
+      <label for="an-desc">Do que foi? <span style="font-weight:400;color:var(--i3)">(se quiser)</span></label>
+      <input id="an-desc" class="an-desc" placeholder="ex.: compra da semana" onkeydown="if(event.key==='Enter')salvarAnotar()">
+      <button class="an-pronto" id="an-go" onclick="salvarAnotar()">Pronto</button>
+      <button class="an-voltar" onclick="ANOT.cat=null;ANOT.msg='';pintarAnotar()">Voltar</button>
+      <p id="an-st" style="margin:10px 0 0;color:var(--crit);font-size:16px"></p>
+    </div>`
+  : `<div class="an-grade">${bts.map((b,i) => `<button class="an-bt" onclick="ANOT.cat=${i};ANOT.msg='';pintarAnotar()">
+      <span class="em">${b.em}</span>${esc(b.nome)}</button>`).join('')}</div>`}
+  </div>
+
+  ${sel ? '' : `<div class="card"><h2>Fatura do cartão ou extrato do banco</h2>
+    <p class="an-sub" style="padding:0 18px;margin:0 0 8px;font-size:15px">Tire uma foto ou escolha o PDF.
+      O sistema lê e mostra o que encontrou — nada entra sem alguém conferir.</p>
+    <label class="an-arq">📄 Mandar foto ou PDF
+      <input type="file" accept="application/pdf,image/*,.ofx,.qfx,.csv,.txt,text/csv" onchange="lerExtrato(this)"></label>
+    <p id="ex-st" style="margin:0 18px 14px;font-size:15px;color:var(--i3)"></p>
+  </div>
+
+  <div class="card"><h2>Como está ${nomeMes}</h2>
+    <p class="an-frase">${total ? `Neste mês saíram <b>${rs(total)}</b> da casa.` : 'Nada anotado neste mês ainda.'}</p>
+    ${linhasCat.map(x => {
+      const p = x.teto ? x.g / x.teto : 0;
+      const cor = !x.teto ? 'var(--serie)' : (p > 1 ? 'var(--crit)' : (p >= .8 ? 'var(--warn)' : 'var(--good)'));
+      const larg = x.teto ? Math.min(100, Math.round(p*100)) : Math.round(x.g / maior * 100);
+      const dica = !x.teto ? '' : (p > 1 ? `passou ${rs(x.g - x.teto)} do combinado`
+        : (p >= .8 ? `perto do combinado: faltam ${rs(x.teto - x.g)}` : `ainda cabem ${rs(x.teto - x.g)}`));
+      return `<div class="an-cat"><div class="t"><span>${esc(x.nome)}</span><b>${rs(x.g)}${x.teto ? ` <span style="font-weight:400;color:var(--i2)">de ${rs(x.teto)}</span>` : ''}</b></div>
+        <div class="trilho"><div class="barra" style="width:${larg}%;background:${cor}"></div></div>
+        ${dica ? `<div class="s">${dica}</div>` : ''}</div>`;
+    }).join('')}
+    <p style="padding:12px 18px 16px;margin:0;border-top:1px solid var(--ln)"><a class="lnk" href="#/dinheiro">Ver as contas completas →</a></p>
+  </div>
+
+  <div class="card"><h2>Últimos gastos anotados</h2>
+    ${saidas.length ? saidas.slice(0,10).map(l => {
+      const c = PES.cats.find(x => x.id === l.categoria_id);
+      const quem = quemE(l.dono_id);
+      return `<div class="an-lanc"><div><b>${esc(l.descricao || c?.nome || 'Gasto')}</b>
+          <div style="font-size:14px;color:var(--i2)">${br(l.data).slice(0,5)}${c && l.descricao ? ' · ' + esc(c.nome) : ''}${quem ? ' · ' + esc(quem) : ''}</div></div>
+        <div style="display:flex;gap:10px;align-items:center"><b style="white-space:nowrap">${rs(l.valor)}</b>
+          ${l.origem === 'manual' ? `<button class="x" onclick="apagarAnotar('${l.id}')">apagar</button>` : ''}</div></div>`;
+    }).join('') : '<div class="vazio">Nada anotado neste mês.</div>'}
+  </div>`}
+  </main>` + rodape();
+  if (sel) document.getElementById('an-valor')?.focus();
+}
+window.salvarAnotar = async function(){
+  const b = botoesAnotar()[ANOT.cat]; if (!b) return;
+  const st = document.getElementById('an-st'), go = document.getElementById('an-go');
+  const valor = lerValor(document.getElementById('an-valor').value);
+  if (!valor) { st.textContent = 'Escreva o valor, por exemplo 150,00.'; return; }
+  const desc = document.getElementById('an-desc').value.trim() || null;
+  go.disabled = true; go.textContent = 'Guardando…';
+  let catId = b.cat?.id;
+  if (!catId) {
+    const r = await sb.from('pessoal_categoria').insert({ dono_id: PES.uid, familia_id: PES.fam, nome: b.nome,
+      grupo:'variavel', tipo:'saida' }).select('id').maybeSingle();
+    if (r.error) { go.disabled = false; go.textContent = 'Pronto'; st.textContent = 'Não deu para guardar: ' + r.error.message; return; }
+    catId = r.data.id;
+  }
+  const { error } = await sb.from('pessoal_lancamento').insert({ dono_id: PES.uid, familia_id: PES.fam,
+    data: hojeLocal(), tipo:'saida', valor, descricao: desc, categoria_id: catId, origem:'manual' });
+  if (error) { go.disabled = false; go.textContent = 'Pronto'; st.textContent = 'Não deu para guardar: ' + error.message; return; }
+  ANOT = { cat:null, msg: `✅ Anotado: <b>${esc(b.nome)}</b>, ${rs(valor)}.` };
+  telaAnotar();
+};
+window.apagarAnotar = async function(id){
+  const l = PES.lancs.find(x => x.id === id); if (!l) return;
+  if (!confirm(`Apagar este gasto de ${rs(l.valor)}?`)) return;
+  const { error } = await sb.from('pessoal_lancamento').delete().eq('id', id);
+  if (error) return alert('Não deu para apagar: ' + error.message);
+  ANOT = { cat:null, msg:'Gasto apagado.' };
+  telaAnotar();
+};
+
 window.salvarEntrega = async function(id){
   const v = document.getElementById('ob-'+id).value || null;
   const { error } = await sb.from('pessoal_financiamento').update({ obra_ate: v }).eq('id', id);
@@ -2343,7 +2505,10 @@ async function rota(){
       Peça a quem administra para cadastrar este endereço em <i>Quem somos</i>.</p>
       <button class="btn" onclick="sb.auth.signOut().then(()=>location.reload())">Sair</button></div>`;
   }
-  const h = location.hash || '#/dinheiro';
+  /* Quem administra cai no Dinheiro; os demais, direto em Anotar gasto. */
+  const papel = FAM.membros.find(m => m.usuario_auth === FAM.uid)?.papel;
+  const h = location.hash || (papel === 'titular' ? '#/dinheiro' : '#/anotar');
+  if (h.startsWith('#/anotar'))   return telaAnotar();
   if (h.startsWith('#/item/'))    return telaItemCasa(h.slice('#/item/'.length));
   if (h.startsWith('#/ambiente/')) return telaAmbiente(h.slice('#/ambiente/'.length));
   if (h.startsWith('#/casa'))     return telaCasa();
