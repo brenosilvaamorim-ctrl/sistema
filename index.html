@@ -14753,7 +14753,7 @@ function bancPacote(){
     for (const c of juros) { const k = bancJurosConta(c);
       L.push(`- ${c.numero} · ${c.banco || '—'} · ${BANC_PROD[c.produto]} · contratação ${br(bancDataContrato(c))} · valor ${bancR(c.valor_emprestado)} · parcela ${bancR(c.parcela)}${c.qtd_parcelas ? ' × ' + c.qtd_parcelas : ''}`
         + ` · taxa ${bancPct(c.taxa_mensal)}${c.cet_mensal != null ? ` · CET ${bancPct(c.cet_mensal)}` : ''} · média Bacen ${bancPct(c.media_bacen)}${c.serie_bacen ? ` (SGS ${c.serie_bacen}, ${prevComp(c.media_mes)})` : ''}`
-        + `${k.razao != null ? ` · ${k.razao.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}× a média (${k.acima ? 'acima' : 'abaixo'} da régua de ${BANC_REGUA}×)` : ''}`
+        + `${k.razao != null ? ` · ${k.razao.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}× a média (${k.acima ? 'acima' : 'abaixo'} da régua de ${BANC_REGUA.toLocaleString('pt-BR')}×)` : ''}`
         + `${k.excesso ? ` · excesso estimado no contrato ${bancR(k.excesso.total)}` : ''}`
         + ` · risco concreto: ${(c.risco || []).map(r => BANC_RISCO.find(([x]) => x === r)?.[1] || r).join('; ') || 'nenhum marcado'}${c.obs ? ` · obs: ${c.obs}` : ''}`); } }
   L.push('\n## Ações sugeridas pelo mapa (uma por banco)');
