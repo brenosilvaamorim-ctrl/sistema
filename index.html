@@ -14,10 +14,12 @@
 :root{color-scheme:light;--s0:#ebe7e4;--s1:#f9f7f5;--ln:#ddd6cf;--ink:#2a2520;--i2:#5d5852;--i3:#857e76;
 --good:#4f7d50;--warn:#c08412;--ser:#b0623a;--crit:#b8382f;--serie:#6b4f3b;--hoje:#6b4f3b;--presc:#7a4e8a;--taref:#3f7f72;
 --sh:0 1px 2px rgba(60,40,25,.05),0 4px 16px rgba(60,40,25,.07);
+--cal-aud:#4a3326;--cal-prazo:#6b4f3b;--cal-peri:#8a6a50;--cal-presc:#a5826a;--cal-reun:#b89a82;--cal-tar:#cdb49f;
 --disp:"Marcellus",Georgia,serif;--rot:"Jost",ui-sans-serif,sans-serif;--sans:"Inter",ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--s0:#191613;--s1:#231f1b;--ln:#3a332d;--ink:#f1ece6;--i2:#cfc7be;--i3:#978e84;
 --good:#8db98a;--warn:#e3ae45;--ser:#d48b65;--crit:#e0675c;--serie:#c9a27f;--hoje:#c9a27f;--presc:#b98cc9;--taref:#6fbfae;
---sh:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25)}}
+--sh:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25);
+--cal-aud:#ecd3b8;--cal-prazo:#c9a27f;--cal-peri:#ad8869;--cal-presc:#937458;--cal-reun:#7a614c;--cal-tar:#655040}}
 @media(max-width:820px){:root{--topo:54px}}
 *{box-sizing:border-box}body{margin:0;background:var(--s0);color:var(--ink);font:15px/1.5 var(--sans)}
 a{color:inherit}
@@ -282,18 +284,21 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 .ch{font-size:11px;line-height:1.3;padding:2px 5px;border-radius:5px;border-left:2.5px solid var(--i3);color:var(--ink);
   background:color-mix(in srgb,var(--i3) 12%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ch b{font-weight:600}
-.ch.prazo{border-color:var(--ser);background:color-mix(in srgb,var(--ser) 13%,transparent)}
-.ch.audiencia{border-color:var(--crit);background:color-mix(in srgb,var(--crit) 12%,transparent)}
-.ch.prescricao{border-color:var(--presc);background:color-mix(in srgb,var(--presc) 13%,transparent)}
-.ch.pericia{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 15%,transparent)}
-.ch.reuniao{border-color:var(--serie);background:color-mix(in srgb,var(--serie) 12%,transparent)}
-.ch.tarefa{border-color:var(--taref);background:color-mix(in srgb,var(--taref) 13%,transparent)}
+/* Calendário em tom sobre tom (11/2026): uma escala de marrons tirada do marrom da marca.
+   O tipo mais importante é o tom mais forte (audiência, depois prazo); a tarefa, o mais leve.
+   No escuro a escala se inverte, para o mais importante continuar sendo o que mais aparece. */
+.ch.prazo{border-color:var(--cal-prazo);background:color-mix(in srgb,var(--cal-prazo) 16%,transparent)}
+.ch.audiencia{border-color:var(--cal-aud);background:color-mix(in srgb,var(--cal-aud) 16%,transparent)}
+.ch.prescricao{border-color:var(--cal-presc);background:color-mix(in srgb,var(--cal-presc) 16%,transparent)}
+.ch.pericia{border-color:var(--cal-peri);background:color-mix(in srgb,var(--cal-peri) 16%,transparent)}
+.ch.reuniao{border-color:var(--cal-reun);background:color-mix(in srgb,var(--cal-reun) 16%,transparent)}
+.ch.tarefa{border-color:var(--cal-tar);background:color-mix(in srgb,var(--cal-tar) 16%,transparent)}
 .dia .mais{font-size:11px;color:var(--i3);padding-left:5px}
 .dia .pontos{display:none;gap:3px;justify-content:center;flex-wrap:wrap}
 .pt{width:6px;height:6px;border-radius:99px;background:var(--i3)}
-.pt.prazo{background:var(--ser)}.pt.audiencia{background:var(--crit)}
-.pt.prescricao{background:var(--presc)}.pt.pericia{background:var(--warn)}
-.pt.reuniao{background:var(--serie)}.pt.tarefa{background:var(--taref)}
+.pt.prazo{background:var(--cal-prazo)}.pt.audiencia{background:var(--cal-aud)}
+.pt.prescricao{background:var(--cal-presc)}.pt.pericia{background:var(--cal-peri)}
+.pt.reuniao{background:var(--cal-reun)}.pt.tarefa{background:var(--cal-tar)}
 @media(max-width:640px){.cal{gap:2px}.cabdia{letter-spacing:.04em}.dia{min-height:54px;padding:4px 2px;align-items:center}
   .dia .chips{display:none}.dia .pontos{display:flex}}
 @media(prefers-reduced-motion:reduce){.dia{transition:none}}
@@ -304,9 +309,9 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 .diadet h3{font:400 18px/1.3 var(--disp);margin:0 0 3px;color:var(--ink)}
 .diadet .quando{font-size:11.6px;color:var(--i3);margin-bottom:12px}
 .item{border-left:3px solid var(--i3);padding:2px 0 2px 11px;margin-bottom:13px}
-.item.prazo{border-color:var(--ser)}.item.audiencia{border-color:var(--crit)}
-.item.prescricao{border-color:var(--presc)}.item.pericia{border-color:var(--warn)}
-.item.reuniao{border-color:var(--serie)}.item.tarefa{border-color:var(--taref)}
+.item.prazo{border-color:var(--cal-prazo)}.item.audiencia{border-color:var(--cal-aud)}
+.item.prescricao{border-color:var(--cal-presc)}.item.pericia{border-color:var(--cal-peri)}
+.item.reuniao{border-color:var(--cal-reun)}.item.tarefa{border-color:var(--cal-tar)}
 .item.outro{border-color:var(--ln)}
 .item .tt{font-size:13.2px;line-height:1.4;color:var(--ink)}
 .item .mt{font-size:11.4px;color:var(--i3);margin-top:3px}
@@ -315,14 +320,14 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 .faixa{display:flex;gap:10px;overflow-x:auto;padding:2px 0 8px;margin-bottom:4px}
 .prox{flex:0 0 190px;background:var(--s1);border:0;border-top:3px solid var(--ln);box-shadow:var(--sh);
   border-radius:9px;padding:11px 13px}
-.prox.prazo{border-top-color:var(--ser)}.prox.audiencia{border-top-color:var(--crit)}
-.prox.prescricao{border-top-color:var(--presc)}.prox.pericia{border-top-color:var(--warn)}
-.prox.reuniao{border-top-color:var(--serie)}.prox.tarefa{border-top-color:var(--taref)}
+.prox.prazo{border-top-color:var(--cal-prazo)}.prox.audiencia{border-top-color:var(--cal-aud)}
+.prox.prescricao{border-top-color:var(--cal-presc)}.prox.pericia{border-top-color:var(--cal-peri)}
+.prox.reuniao{border-top-color:var(--cal-reun)}.prox.tarefa{border-top-color:var(--cal-tar)}
 .prox .qd{font-size:10.6px;color:var(--i3);text-transform:uppercase;letter-spacing:.05em}
 .prox .dd{font:600 15px/1.2 ui-sans-serif,sans-serif;color:var(--ink);margin:3px 0 5px;
   font-variant-numeric:tabular-nums}
 .prox .tx{font-size:11.9px;line-height:1.35;color:var(--i2)}
-.prox.urg .dd{color:var(--crit)}
+.prox.urg .dd{color:var(--cal-aud);font-weight:700}
 .quadro{display:flex;gap:12px;overflow-x:auto;padding-bottom:10px;align-items:flex-start}
 .coluna{flex:0 0 268px;background:var(--s1);border:1px solid var(--ln);border-radius:12px;padding:10px}
 .cabcol{display:flex;align-items:center;gap:7px;padding:4px 4px 10px;font:500 11px/1.25 var(--rot);letter-spacing:.15em;
