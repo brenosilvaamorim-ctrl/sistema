@@ -3135,8 +3135,18 @@ window.moverLead = async (id, etapa) => {
    lista. A lista de servidor, que depende do assunto da ficha, continua como opção. */
 let DOCSMODELOS = null, DOCSTIPOS = [];   // carregados na primeira vez que o painel abre
 let DOCSESCOLHA = {};                     // lead_id -> lista escolhida no painel
+let DOCSFICHATXT = {};                    // lead_id -> respostas da ficha em texto, para as pistas
 const semAcDocs = t => String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();
-function listaDaArea(areaNome){
+/* palavra do nome da lista → o que, no resumo ou na ficha do lead, aponta para ela (texto já sem acento) */
+const DOCS_PISTAS = [
+  ['bpc', /\bbpc\b|\bloas\b|assistencial|cadunico|cad unico/],
+  ['maternidade', /maternidade|gestante|gravida|parto|\bbebe\b|nasciment/],
+  ['pensao', /pensao|obito|falec|morreu|viuv|reclus|\bpres[oa]\b/],
+  ['rural', /rural|\broca\b|lavrador|agricult|segurad[oa] especial|pescador/],
+  ['incapacidade', /incapacidade|auxilio.?doenc|invalidez|afastad|acidente|sequela|pericia|doenca|cirurgia/],
+  ['aposentadoria', /aposentad|tempo de contribui|\bespecial\b|professor|revis/],
+];
+function listaDaArea(areaNome, texto){
   const a = semAcDocs(areaNome);
   if (!a) return null;
   const tem = id => (DOCSMODELOS||[]).some(m => m.id === id);
@@ -3144,8 +3154,20 @@ function listaDaArea(areaNome){
          || DOCSTIPOS.find(x => x.checklist_id && tem(x.checklist_id) && x.area
               && (semAcDocs(x.area).includes(a) || a.includes(semAcDocs(x.area))));
   if (t) return t.checklist_id;
-  const m = (DOCSMODELOS||[]).find(x => semAcDocs(x.nome).includes(a) || a.includes(semAcDocs(x.nome)));
-  if (m) return m.id;
+  /* Uma área pode ter várias listas — o Previdenciário tem uma por benefício. Aí decide o que
+     se sabe do lead (resumo e ficha): a lista cujo nome tem a pista que bate. Sem pista, vai
+     a primeira, e o aviso do painel pede para escolher. */
+  const cands = (DOCSMODELOS||[]).filter(x => semAcDocs(x.nome).includes(a) || a.includes(semAcDocs(x.nome)));
+  if (cands.length > 1 && texto) {
+    const txt = semAcDocs(texto);
+    // a ordem de DOCS_PISTAS é a prioridade: "BPC por doença" é BPC, não incapacidade
+    for (const [nome, re] of DOCS_PISTAS) {
+      if (!re.test(txt)) continue;
+      const c = cands.find(x => semAcDocs(x.nome).includes(nome));
+      if (c) return c.id;
+    }
+  }
+  if (cands.length) return cands[0].id;
   /* Nomes diferentes para a mesma coisa ("Trabalhista" e "Lista trabalhista — rescisão"):
      vale uma palavra comum com mais de quatro letras. */
   const pal = a.split(/[^a-z]+/).filter(p => p.length > 4);
@@ -3175,10 +3197,12 @@ window.abrirDocs = async (id) => {
     const { data } = await sb.from('ficha').select('respostas').eq('lead_id', id)
       .order('criado_em', { ascending: false }).limit(1).maybeSingle();
     DOCSASSUNTO[id] = data?.respostas?.assunto ?? null;
+    // só os valores escritos: as chaves da ficha ("acidente", "rural"…) existem mesmo quando a resposta é não
+    DOCSFICHATXT[id] = Object.values(data?.respostas || {}).flat().filter(v => typeof v === 'string' && v.length > 3).join(' ');
   }
   if (DOCSESCOLHA[id] === undefined) {
     const l = LEADS.find(x => x.id === id);
-    DOCSESCOLHA[id] = listaDaArea(l?.area_nome) || '';
+    DOCSESCOLHA[id] = listaDaArea(l?.area_nome, [l?.resumo, DOCSFICHATXT[id]].filter(Boolean).join(' ')) || '';
   }
   pintarDocsLead(id);
 };
@@ -3208,9 +3232,10 @@ function pintarDocsLead(id){
   } else if (escolha) {
     const m = (DOCSMODELOS||[]).find(x => x.id === escolha);
     const itens = (m?.itens||[]).filter(it => (it.t||'').trim());
-    aviso = l?.area_nome
-      ? 'Lista da área <b>' + esc(l.area_nome) + '</b>. Desmarque o que não servir para este caso.'
-      : 'Desmarque o que não servir para este caso.';
+    const irmas = l?.area_nome ? (DOCSMODELOS||[]).filter(x => semAcDocs(x.nome).includes(semAcDocs(l.area_nome))).length : 0;
+    aviso = (l?.area_nome
+      ? 'Lista da área <b>' + esc(l.area_nome) + '</b>' + (irmas > 1 ? ' — há ' + irmas + ' listas para ela; confira acima se é a do benefício certo' : '') + '.'
+      : '') + ' Desmarque o que não servir para este caso.';
     corpo = itens.length ? itens.map(it => linha(it.t.trim() + (it.obs ? ' (' + it.obs.trim() + ')' : ''), true)).join('')
       : '<div class="sub" style="margin:0 0 4px">Esta lista está vazia. Complete-a na tela Documentos.</div>';
   } else {
@@ -6837,7 +6862,7 @@ O funil de quem chega: novo contato, em análise, proposta, fechado, perdido. Qu
 
 **Marcar consulta** — no cartão do lead, o botão pede dia, hora, onde e, se for por vídeo, o link. A consulta entra na **Agenda** como compromisso e vai junto para o Google; o lead passa sozinho para a etapa *Consulta marcada* e o retorno vira o dia dela. *Remarcar* muda a data no mesmo compromisso, sem criar outro; *Desmarcar* tira da agenda. Na Agenda, esse item aparece como "consulta de captação" e não é contado entre os itens soltos — ele ainda não tem caso porque a pessoa ainda não é cliente. Quando ela fecha, a consulta segue para o caso, junto com a ficha de atendimento.
 
-**Pedir documentos** — em qualquer etapa, o botão monta a lista pela **área** do lead: usa a lista que o tipo de caso daquela área aponta ou, na falta, a lista da tela **Documentos** com o nome da área. Dá para trocar de lista, desmarcar o que não serve e acrescentar outro documento. Sai pelo WhatsApp da assistente quando há conversa aberta; senão abre o WhatsApp com o texto pronto, ou *Copiar o texto*. O lead passa para *Análise de documentação* (quem já está na proposta fica onde está) e o que foi pedido fica anotado no resumo. A lista de servidor público, que marca os documentos pelo assunto da ficha, segue como opção.
+**Pedir documentos** — em qualquer etapa, o botão monta a lista pela **área** do lead: usa a lista que o tipo de caso daquela área aponta ou, na falta, a lista da tela **Documentos** com o nome da área. Quando a área tem várias listas, como o Previdenciário (uma por benefício: aposentadoria, incapacidade, BPC/LOAS, rural, pensão e reclusão, salário-maternidade), vem a do benefício que o resumo ou a ficha do lead mencionam; sem pista, vem a primeira, e o painel avisa para conferir. Dá para trocar de lista, desmarcar o que não serve e acrescentar outro documento. Sai pelo WhatsApp da assistente quando há conversa aberta; senão abre o WhatsApp com o texto pronto, ou *Copiar o texto*. O lead passa para *Análise de documentação* (quem já está na proposta fica onde está) e o que foi pedido fica anotado no resumo. A lista de servidor público, que marca os documentos pelo assunto da ficha, segue como opção.
 
 Registre o contato **na hora em que a pessoa chama**. Sem isso a métrica de origem não existe.
 
