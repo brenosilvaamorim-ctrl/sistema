@@ -3146,6 +3146,14 @@ const DOCS_PISTAS = [
   ['assedio', /assedio|humilh|xing|dano moral|discrimina|persegui|ameac|abuso/],
   ['jornada', /hora.?extra|jornada|intervalo|almoco|cartao de ponto|plantao|domingo|feriado|noturno|sobreaviso/],
   ['verbas', /demiti|demissao|mandad\w* embora|rescis|verbas|acerto|aviso previo|multa do fgts|seguro.?desemprego/],
+  // cível (o consumidor por último: é o que sobra quando nada mais específico aparece)
+  ['familia', /divorci|separa(r|cao|da|do)\b|pensao aliment|\balimentos\b|guarda|visita\w* (dos|das|aos|ao|a) (filh|crianc)|uniao estavel|partilha|paternidade/],
+  ['transito', /transito|batida|bateu|atropel|colisao|acidente de (carro|moto|onibus)|batera?m no/],
+  ['plano de saude', /plano de saude|unimed|hapvida|amil|bradesco saude|convenio|home care|negou (a )?cirurgia|cirurgia negad|reembolso/],
+  ['voo', /\bvoo\b|aere|bagagem|mala extraviad|overbooking|passagem aerea/],
+  ['negativacao', /negativ|serasa|\bspc\b|nome sujo|nome no|cobranca indevida|cobrando (uma )?divida|divida que nao/],
+  ['receber', /me deve|nao (me )?pagou|emprestei|cheque|promissoria|calote|receber (o |um |a )?(dinheiro|valor|divida)/],
+  ['consumidor', /produto|defeito|loja|compra|garantia|servico|conserto|entrega|operadora|internet|energia|celpe|compesa|telefon/],
   // bancário (o cartão vem antes do empréstimo: "cartão consignado" também diz "consignado")
   ['cartao', /\brmc\b|\brcc\b|cartao (de credito )?consignado|reserva de margem|cartao beneficio/],
   ['golpe', /golpe|fraude|clonad|invadi|transac\w* nao reconhec|compra nao reconhec|pix (que )?nao (fiz|reconhec)|roubaram|furtaram/],
@@ -3168,6 +3176,25 @@ function docsDoGrupo(a){
   if (!a) return [];
   return (DOCSMODELOS||[]).filter(x => { const g = grupoDocs(x); return g && (g.includes(a) || a.includes(g)); });
 }
+/* Dentro de um grupo: primeiro o polo (a área "Reclamada" é a defesa da empresa), depois o que se
+   sabe do lead (resumo e ficha), depois a lista preferida (a do tipo de caso da área, ou a que a
+   palavra da área achou), e por fim a primeira. */
+function escolherNoGrupo(G, a, texto, preferida){
+  const ehDefesa = x => /reclamad|defesa/.test(semAcDocs(x.nome));
+  if (/reclamad/.test(a)) { const d = G.find(ehDefesa); if (d) return d.id; }
+  else if (G.some(x => !ehDefesa(x))) G = G.filter(x => !ehDefesa(x));
+  if (texto) {
+    const txt = semAcDocs(texto);
+    // a ordem de DOCS_PISTAS é a prioridade: "BPC por doença" é BPC, não incapacidade
+    for (const [nome, re] of DOCS_PISTAS) {
+      if (!re.test(txt)) continue;
+      const c = G.find(x => semAcDocs(x.nome).includes(nome));
+      if (c) return c.id;
+    }
+  }
+  if (preferida && G.some(x => x.id === preferida)) return preferida;
+  return G[0]?.id || null;
+}
 function listaDaArea(areaNome, texto){
   const a = semAcDocs(areaNome);
   if (!a) return null;
@@ -3175,33 +3202,17 @@ function listaDaArea(areaNome, texto){
   const tipoDaArea = DOCSTIPOS.find(x => x.checklist_id && tem(x.checklist_id) && semAcDocs(x.area) === a)
          || DOCSTIPOS.find(x => x.checklist_id && tem(x.checklist_id) && x.area
               && (semAcDocs(x.area).includes(a) || a.includes(semAcDocs(x.area))));
-  /* Uma área pode ter várias listas — o Previdenciário, uma por benefício; o Trabalhista, uma
-     por tipo de caso. Aí decide primeiro o polo (a área "Reclamada" é a defesa da empresa),
-     depois o que se sabe do lead (resumo e ficha). Sem pista, vai a lista que o tipo de caso
-     da área aponta, ou a primeira — e o aviso do painel pede para conferir. */
-  let G = docsDoGrupo(a);
-  if (G.length > 1) {
-    const ehDefesa = x => /reclamad|defesa/.test(semAcDocs(x.nome));
-    if (/reclamad/.test(a)) { const d = G.find(ehDefesa); if (d) return d.id; }
-    else if (G.some(x => !ehDefesa(x))) G = G.filter(x => !ehDefesa(x));
-    if (texto) {
-      const txt = semAcDocs(texto);
-      // a ordem de DOCS_PISTAS é a prioridade: "BPC por doença" é BPC, não incapacidade
-      for (const [nome, re] of DOCS_PISTAS) {
-        if (!re.test(txt)) continue;
-        const c = G.find(x => semAcDocs(x.nome).includes(nome));
-        if (c) return c.id;
-      }
-    }
-    if (tipoDaArea && G.some(x => x.id === tipoDaArea.checklist_id)) return tipoDaArea.checklist_id;
-  }
-  if (G.length) return G[0].id;
+  /* Uma área pode ter várias listas — o Previdenciário, uma por benefício; o Trabalhista, o
+     Bancário e o Cível, uma por tipo de caso. */
+  const G = docsDoGrupo(a);
+  if (G.length) return escolherNoGrupo(G, a, texto, tipoDaArea?.checklist_id);
   if (tipoDaArea) return tipoDaArea.checklist_id;
-  /* Nomes diferentes para a mesma coisa ("Concurso publico" e "Administrativo e concursos"):
-     vale uma palavra comum com mais de quatro letras. */
+  /* Nomes diferentes para a mesma coisa ("Concurso publico" e "Administrativo e concursos";
+     "Consumidor" e "Cível — Consumidor: produto ou serviço"): vale uma palavra comum com mais de
+     quatro letras, e a escolha continua entre as listas do grupo daquela que a palavra achou. */
   const pal = a.split(/[^a-z]+/).filter(p => p.length > 4);
   const m2 = (DOCSMODELOS||[]).find(x => pal.some(p => semAcDocs(x.nome).includes(p.slice(0, 6))));
-  if (m2) return m2.id;
+  if (m2) return escolherNoGrupo(docsDoGrupo(grupoDocs(m2)), a, texto, m2.id);
   if (/servidor|concurso|administrativ|disciplinar|\bpad\b/.test(a)) return 'servidor';
   return null;
 }
@@ -6891,7 +6902,7 @@ O funil de quem chega: novo contato, em análise, proposta, fechado, perdido. Qu
 
 **Marcar consulta** — no cartão do lead, o botão pede dia, hora, onde e, se for por vídeo, o link. A consulta entra na **Agenda** como compromisso e vai junto para o Google; o lead passa sozinho para a etapa *Consulta marcada* e o retorno vira o dia dela. *Remarcar* muda a data no mesmo compromisso, sem criar outro; *Desmarcar* tira da agenda. Na Agenda, esse item aparece como "consulta de captação" e não é contado entre os itens soltos — ele ainda não tem caso porque a pessoa ainda não é cliente. Quando ela fecha, a consulta segue para o caso, junto com a ficha de atendimento.
 
-**Pedir documentos** — em qualquer etapa, o botão monta a lista pela **área** do lead: usa a lista que o tipo de caso daquela área aponta ou, na falta, a lista da tela **Documentos** com o nome da área. Quando a área tem várias listas, como o Previdenciário (uma por benefício: aposentadoria, incapacidade, BPC/LOAS, rural, pensão e reclusão, salário-maternidade), vem a do benefício que o resumo ou a ficha do lead mencionam; sem pista, vem a primeira, e o painel avisa para conferir. O mesmo vale para o Bancário (empréstimo consignado, cartão RMC/RCC, descontos em conta, juros e financiamento, golpe) e para o Trabalhista, com uma lista por tipo de caso (verbas rescisórias, vínculo, horas extras, insalubridade e periculosidade, assédio, rescisão indireta); a área *Reclamada* recebe a lista da defesa da empresa. O que agrupa as listas é o começo do nome, antes do travessão: "Trabalhista — …", "Previdenciário — …". Dá para trocar de lista, desmarcar o que não serve e acrescentar outro documento. Sai pelo WhatsApp da assistente quando há conversa aberta; senão abre o WhatsApp com o texto pronto, ou *Copiar o texto*. O lead passa para *Análise de documentação* (quem já está na proposta fica onde está) e o que foi pedido fica anotado no resumo. A lista de servidor público, que marca os documentos pelo assunto da ficha, segue como opção.
+**Pedir documentos** — em qualquer etapa, o botão monta a lista pela **área** do lead: usa a lista que o tipo de caso daquela área aponta ou, na falta, a lista da tela **Documentos** com o nome da área. Quando a área tem várias listas, como o Previdenciário (uma por benefício: aposentadoria, incapacidade, BPC/LOAS, rural, pensão e reclusão, salário-maternidade), vem a do benefício que o resumo ou a ficha do lead mencionam; sem pista, vem a primeira, e o painel avisa para conferir. O mesmo vale para o Cível (consumidor, negativação, plano de saúde, voo, família, trânsito, cobrança de dívida — a área *Consumidor* também cai nesse grupo), para o Bancário (empréstimo consignado, cartão RMC/RCC, descontos em conta, juros e financiamento, golpe) e para o Trabalhista, com uma lista por tipo de caso (verbas rescisórias, vínculo, horas extras, insalubridade e periculosidade, assédio, rescisão indireta); a área *Reclamada* recebe a lista da defesa da empresa. O que agrupa as listas é o começo do nome, antes do travessão: "Trabalhista — …", "Previdenciário — …". Dá para trocar de lista, desmarcar o que não serve e acrescentar outro documento. Sai pelo WhatsApp da assistente quando há conversa aberta; senão abre o WhatsApp com o texto pronto, ou *Copiar o texto*. O lead passa para *Análise de documentação* (quem já está na proposta fica onde está) e o que foi pedido fica anotado no resumo. A lista de servidor público, que marca os documentos pelo assunto da ficha, segue como opção.
 
 Registre o contato **na hora em que a pessoa chama**. Sem isso a métrica de origem não existe.
 
