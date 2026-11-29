@@ -11,13 +11,20 @@
    nome. As cores de estado continuam com o mesmo sentido de antes, só puxadas para tons de
    terra para conviver com o marrom: vermelho é urgente, âmbar é atenção, roxo é prescrição.
    Os cartões deixam a linha em volta e passam a flutuar com sombra leve (--sh). */
-:root{color-scheme:light;--s0:#ebe7e4;--s1:#f9f7f5;--ln:#ddd6cf;--ink:#2a2520;--i2:#5d5852;--i3:#857e76;
---good:#4f7d50;--warn:#c08412;--ser:#b0623a;--crit:#b8382f;--serie:#6b4f3b;--hoje:#6b4f3b;--presc:#7a4e8a;--taref:#3f7f72;
---sh:0 1px 2px rgba(60,40,25,.05),0 4px 16px rgba(60,40,25,.07);
+/* Tons de marrom (11/2026, a pedido): o sistema inteiro nas cores do escritório. O fundo vira
+   café com leite, os cartões creme, os textos marrons, e o menu lateral marrom escuro com o
+   monograma em caramelo. As cores de apoio (ok, tarefa, prescrição) viram oliva, caramelo e
+   castanho. O vermelho dos alertas de prazo fica de propósito, só mais terroso: prazo vencido
+   precisa saltar aos olhos. */
+:root{color-scheme:light;--s0:#e3d6c8;--s1:#f7f0e7;--ln:#d6c5b3;--ink:#2e2119;--i2:#5f4a3b;--i3:#8a7360;
+--good:#6b6a2e;--warn:#b07a1c;--ser:#a65f3a;--crit:#a8372b;--serie:#6b4f3b;--hoje:#6b4f3b;--presc:#8a5a44;--taref:#7d6448;
+--side:#3b2a20;--side-ink:#efe3d5;--side-i2:#d2bfab;--side-i3:#a8927d;--side-acc:#d8b28d;--side-ln:rgba(239,227,213,.12);--side-sel:rgba(216,178,141,.16);
+--sh:0 1px 2px rgba(60,40,25,.06),0 4px 16px rgba(60,40,25,.09);
 --cal-aud:#4a3326;--cal-prazo:#6b4f3b;--cal-peri:#8a6a50;--cal-presc:#a5826a;--cal-reun:#b89a82;--cal-tar:#cdb49f;
 --disp:"Marcellus",Georgia,serif;--rot:"Jost",ui-sans-serif,sans-serif;--sans:"Inter",ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
-@media(prefers-color-scheme:dark){:root{color-scheme:dark;--s0:#191613;--s1:#231f1b;--ln:#3a332d;--ink:#f1ece6;--i2:#cfc7be;--i3:#978e84;
---good:#8db98a;--warn:#e3ae45;--ser:#d48b65;--crit:#e0675c;--serie:#c9a27f;--hoje:#c9a27f;--presc:#b98cc9;--taref:#6fbfae;
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--s0:#1c140f;--s1:#271d16;--ln:#3f3128;--ink:#f2e7db;--i2:#d3c1ae;--i3:#a08a76;
+--good:#b5b071;--warn:#e0aa4c;--ser:#d48b65;--crit:#e0675c;--serie:#c9a27f;--hoje:#c9a27f;--presc:#c99a82;--taref:#c2a383;
+--side:#130d09;--side-ink:#efe3d5;--side-i2:#cdb9a4;--side-i3:#9c8571;--side-acc:#d8b28d;--side-ln:rgba(239,227,213,.10);--side-sel:rgba(216,178,141,.14);
 --sh:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25);
 --cal-aud:#ecd3b8;--cal-prazo:#c9a27f;--cal-peri:#ad8869;--cal-presc:#937458;--cal-reun:#7a614c;--cal-tar:#655040}}
 @media(max-width:820px){:root{--topo:54px}}
@@ -270,9 +277,9 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 #pzdet .ficha{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
 .cabdia{padding:4px 0 6px;font:500 10.5px/1 var(--rot);color:var(--i3);text-transform:uppercase;letter-spacing:.16em;text-align:center}
-.dia{background:color-mix(in srgb,var(--s0) 45%,var(--s1));border-radius:10px;min-height:96px;padding:6px;cursor:pointer;
+.dia{background:color-mix(in srgb,var(--serie) 19%,var(--s1));border-radius:10px;min-height:96px;padding:6px;cursor:pointer;
   display:flex;flex-direction:column;gap:3px;min-width:0;transition:background .12s}
-.dia:hover{background:color-mix(in srgb,var(--serie) 9%,var(--s1))}
+.dia:hover{background:color-mix(in srgb,var(--serie) 28%,var(--s1))}
 .dia:focus-visible{outline:2px solid var(--serie);outline-offset:1px}
 .dia.fds{background:transparent}
 .dia.fora{opacity:.38;cursor:default}.dia.fora:hover{background:transparent}
@@ -426,6 +433,25 @@ th{font-family:var(--rot);font-weight:500;letter-spacing:.12em}
 svg.graf-cap{width:100%;min-width:560px;height:auto;display:block}
 svg.graf-cap text{fill:var(--i3);font:11px var(--sans)}
 @media(max-width:640px){.fz{grid-template-columns:96px minmax(0,1fr) 40px}.hb{grid-template-columns:minmax(0,96px) minmax(0,1fr) auto}}
+/* ---- menu lateral marrom escuro (11/2026) ---- */
+nav.lado{background:var(--side);border-right-color:var(--side-ln);color:var(--side-ink)}
+nav.lado .marca{border-bottom-color:var(--side-ln)}
+nav.lado .marca .mono{background:var(--side-acc)}
+nav.lado .marca .nome{color:var(--side-ink)}
+nav.lado .marca .sub2{color:var(--side-i3)}
+nav.lado .gbt{color:var(--side-i2)}
+nav.lado .gbt:hover,nav.lado .lista a:hover{background:var(--side-sel);color:var(--side-ink)}
+nav.lado .grp.tem>.gbt{color:var(--side-ink)}
+nav.lado .ic{--c:var(--side-acc) !important}
+nav.lado .lista a{color:var(--side-i2)}
+nav.lado .lista a.on{color:var(--side-ink);background:var(--side-sel);box-shadow:inset 2px 0 0 var(--side-acc)}
+nav.lado .dir{border-top-color:var(--side-ln);color:var(--side-i3)}
+nav.lado::-webkit-scrollbar{width:8px}nav.lado::-webkit-scrollbar-thumb{background:var(--side-ln);border-radius:8px}
+@media(max-width:820px){
+  .topo-m{background:var(--side);border-bottom-color:var(--side-ln)}
+  .topo-m button{background:transparent;border-color:var(--side-ln);color:var(--side-ink)}
+  .topo-m .marca .mono{background:var(--side-acc)}.topo-m .marca .nome{color:var(--side-ink)}.topo-m .marca .sub2{color:var(--side-i3)}
+}
 </style></head><body>
 <div id="app"><div class="vazio">Carregando…</div></div>
 <script>
