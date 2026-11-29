@@ -1035,6 +1035,11 @@ async function telaCaso(id){
         ? `<span class="pill good">recebido ${br(d.recebido_em)}</span>`
         : `<button class="btn" style="font-size:11.4px;padding:4px 8px" onclick="marcarRecebido('${d.id}','${caso.id}')">Marcar recebido</button>`}</td>
     </tr>`).join('')}</tbody></table>` : vazio('Nada pedido ainda.')}
+    <div class="form" style="padding:14px 18px 0">
+      <label class="larga"><span class="sub">Acrescentar uma lista inteira</span>
+        <select id="dc-lista-${caso.id}"><option value="">carregando as listas…</option></select></label>
+      <button class="btn" type="button" onclick="aplicarListaCaso('${caso.id}')">Acrescentar a lista</button>
+    </div>
     <form class="form" style="padding:14px 18px" onsubmit="novoPedido(event,'${caso.id}')">
       <label class="larga"><span class="sub">O que pedir</span><input name="descricao" required></label>
       <button class="btn ok" type="submit">Acrescentar</button>
@@ -1140,6 +1145,7 @@ async function telaCaso(id){
   </main>` + rodape();
   const f = document.getElementById('fio'); if (f) f.scrollTop = f.scrollHeight;
   movimentacaoDoCaso(caso.id, caso.titulo, procs);
+  pintarListasCaso(caso);
 }
 
 /* Carrega depois de a página estar na tela: o histórico é o último card e não deve
@@ -1188,6 +1194,28 @@ window.novoPedido = async (ev, casoId) => {
   const f = ev.target, st = document.getElementById('dc-st');
   const descricao = (f.elements['descricao'].value || '').trim();
   const { error } = await sb.from('caso_documento').insert({ caso_id: casoId, descricao });
+  if (sim(st, error)) telaCaso(casoId);
+};
+/* A lista inteira no caso: entra só o que ainda não está pedido (pela descrição), com a
+   observação junto. Sugere a lista pela área do caso, pelo mesmo critério da Captação. */
+async function pintarListasCaso(caso){
+  const sel = document.getElementById('dc-lista-' + caso.id); if (!sel) return;
+  await carregarListasDocs();
+  const sug = listaDaArea(nomeArea(caso.area_id) || caso.area, [caso.titulo, caso.descricao].filter(Boolean).join(' '));
+  sel.innerHTML = (DOCSMODELOS || []).map(m => `<option value="${m.id}" ${m.id === sug ? 'selected' : ''}>${esc(m.nome)}</option>`).join('')
+    || '<option value="">nenhuma lista disponível</option>';
+}
+window.aplicarListaCaso = async (casoId) => {
+  const st = document.getElementById('dc-st');
+  const m = (DOCSMODELOS || []).find(x => x.id === document.getElementById('dc-lista-' + casoId)?.value);
+  if (!m) return;
+  const ja = (await sb.from('caso_documento').select('descricao').eq('caso_id', casoId)).data || [];
+  const tem = new Set(ja.map(d => (d.descricao || '').trim().toLowerCase()));
+  const novos = m.itens.filter(it => (it.t || '').trim() && !tem.has(it.t.trim().toLowerCase()))
+    .map((it, n) => ({ caso_id: casoId, descricao: it.t.trim(), obs: it.obs || null, ordem: ja.length + n }));
+  if (!novos.length) { if (st) st.textContent = 'todos esses documentos já estão pedidos'; return; }
+  if (st) st.textContent = 'acrescentando…';
+  const { error } = await sb.from('caso_documento').insert(novos);
   if (sim(st, error)) telaCaso(casoId);
 };
 window.marcarRecebido = async (id, casoId) => {
@@ -2559,13 +2587,126 @@ async function listaDocumentos(){
   return DOCSLISTA;
 }
 
+/* ---------------------------------------- listas de documentos por área (banco/78)
+   As mesmas listas da tela Documentos do escritório (checklist_modelo), escolhidas pelo
+   mesmo critério: o grupo da área ("Trabalhista — …", "Previdenciário — …"), o polo, e a
+   pista do resumo ou da ficha do lead. As funções abaixo são cópia das do index.html do
+   escritório (procure "grupoDocs" lá): mudou uma, mude a outra, senão o mesmo lead recebe
+   listas diferentes em cada porta. O bloco "Documentos" da ficha trabalhista continua como
+   opção, e é o que vem quando a área não tem lista. */
+let DOCSMODELOS = null, DOCSTIPOS = [];
+let DOCSESCOLHA = {};     // lead_id -> lista escolhida no painel ('ficha' = bloco da ficha)
+let DOCSFICHATXT = {};    // lead_id -> respostas da ficha em texto, para as pistas
+const semAcDocs = t => String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();
+/* palavra do nome da lista → o que, no resumo ou na ficha do lead, aponta para ela (texto já sem acento) */
+const DOCS_PISTAS = [
+  // servidor (o PAD primeiro: "demissão" e "salário" juntos é processo disciplinar; e a licença
+  // antes da remuneração, para "aposentadoria" de servidor não cair na lista do INSS)
+  ['pad', /\bpad\b|processo (administrativo )?disciplinar|sindicancia|demiss|exonera|suspens|advertencia|acumul|reintegr|abandono de cargo|portaria de instaura/],
+  ['licenca', /licenca|remocao|afastamento|aposentadoria|abono|readapta|transferencia|horario especial|reducao de jornada/],
+  ['remuneracao', /salario|remunera|vencimento|adicional|gratifica|progress|promoc|piso|diferenca|desconto|reajuste|quinquenio|anuenio|retroativ/],
+  // concurso (as cotas antes da eliminação: a heteroidentificação elimina, mas é caso de cota)
+  ['cotas', /\bcotas?\b|heteroidentific|pard[oa]|negr[oa]|pret[oa]|\bpcd\b|deficien|autodeclara/],
+  ['preteri', /preteri|nomea|cadastro de reserva|aprovad\w* (e|mas) nao|contrata\w* temporari|terceiriz|lista de espera|fora das vagas/],
+  ['anulacao', /questa?o|questoes|gabarito|anula|correcao|redacao|prova discursiva|recurso (da|contra a) banca/],
+  ['eliminacao', /elimin|inapt|reprova|\btaf\b|teste fisico|psicotec|avaliacao psicolog|inspecao de saude|exame medico|investigacao social|tatuag|altura|limite de idade/],
+  // trabalhista
+  ['indireta', /rescisao indireta|salario atrasad|atras\w* (o |do |de )?salario|fgts nao (foi )?deposit|nao deposit/],
+  ['vinculo', /sem (carteira|registro)|carteira nao assinad|nao assin\w* a carteira|informal|vinculo|por fora/],
+  ['insalubridade', /insalubr|periculos|ruido|produto quimico|veneno|agrotox|eletric|inflamav|combustiv|frigorif/],
+  ['assedio', /assedio|humilh|xing|dano moral|discrimina|persegui|ameac|abuso/],
+  ['jornada', /hora.?extra|jornada|intervalo|almoco|cartao de ponto|plantao|domingo|feriado|noturno|sobreaviso/],
+  ['verbas', /demiti|demissao|mandad\w* embora|rescis|verbas|acerto|aviso previo|multa do fgts|seguro.?desemprego/],
+  // cível (o consumidor por último: é o que sobra quando nada mais específico aparece)
+  ['familia', /divorci|separa(r|cao|da|do)\b|pensao aliment|\balimentos\b|guarda|visita\w* (dos|das|aos|ao|a) (filh|crianc)|uniao estavel|partilha|paternidade/],
+  ['transito', /transito|batida|bateu|atropel|colisao|acidente de (carro|moto|onibus)|batera?m no/],
+  ['plano de saude', /plano de saude|unimed|hapvida|amil|bradesco saude|convenio|home care|negou (a )?cirurgia|cirurgia negad|reembolso/],
+  ['voo', /\bvoo\b|aere|bagagem|mala extraviad|overbooking|passagem aerea/],
+  ['negativacao', /negativ|serasa|\bspc\b|nome sujo|nome no|cobranca indevida|cobrando (uma )?divida|divida que nao/],
+  ['receber', /me deve|nao (me )?pagou|emprestei|cheque|promissoria|calote|receber (o |um |a )?(dinheiro|valor|divida)/],
+  ['consumidor', /produto|defeito|loja|compra|garantia|servico|conserto|entrega|operadora|internet|energia|celpe|compesa|telefon/],
+  // bancário (o cartão vem antes do empréstimo: "cartão consignado" também diz "consignado")
+  ['cartao', /\brmc\b|\brcc\b|cartao (de credito )?consignado|reserva de margem|cartao beneficio/],
+  ['golpe', /golpe|fraude|clonad|invadi|transac\w* nao reconhec|compra nao reconhec|pix (que )?nao (fiz|reconhec)|roubaram|furtaram/],
+  ['descontos', /tarifa|cesta|pacote de servic|seguro|capitaliza|desconto\w* (na|em) conta|debito\w* na conta/],
+  ['juros', /juros|revis|financiamento|veiculo|\bcarro\b|\bmoto\b|busca e apreens|abusiv/],
+  ['emprestimo', /emprestimo|consignado|nao contrat|nao reconhec|desconto\w* no beneficio|margem/],
+  // previdenciário
+  ['bpc', /\bbpc\b|\bloas\b|assistencial|cadunico|cad unico/],
+  ['maternidade', /maternidade|gestante|gravida|parto|\bbebe\b|nasciment/],
+  ['pensao', /pensao|obito|falec|morreu|viuv|reclus|\bpres[oa]\b/],
+  ['rural', /rural|\broca\b|lavrador|agricult|segurad[oa] especial|pescador/],
+  ['incapacidade', /incapacidade|auxilio.?doenc|invalidez|afastad|acidente|sequela|pericia|doenca|cirurgia/],
+  ['aposentadoria', /aposentad|tempo de contribui|\bespecial\b|professor|revis/],
+];
+/* As listas de uma área formam um grupo pelo que vem antes do travessão no nome:
+   "Trabalhista — Horas extras e jornada" é do grupo "trabalhista", e "Previdenciário — BPC/LOAS",
+   do "previdenciario". Lista sem travessão é um grupo de uma lista só. */
+const grupoDocs = m => semAcDocs(String(m.nome).split(' — ')[0]);
+function docsDoGrupo(a){
+  if (!a) return [];
+  return (DOCSMODELOS||[]).filter(x => { const g = grupoDocs(x); return g && (g.includes(a) || a.includes(g)); });
+}
+/* Dentro de um grupo: primeiro o polo (a área "Reclamada" é a defesa da empresa), depois o que se
+   sabe do lead (resumo e ficha), depois a lista preferida (a do tipo de caso da área, ou a que a
+   palavra da área achou), e por fim a primeira. */
+function escolherNoGrupo(G, a, texto, preferida){
+  const ehDefesa = x => /reclamad|defesa/.test(semAcDocs(x.nome));
+  if (/reclamad/.test(a)) { const d = G.find(ehDefesa); if (d) return d.id; }
+  else if (G.some(x => !ehDefesa(x))) G = G.filter(x => !ehDefesa(x));
+  if (texto) {
+    const txt = semAcDocs(texto);
+    // a ordem de DOCS_PISTAS é a prioridade: "BPC por doença" é BPC, não incapacidade
+    for (const [nome, re] of DOCS_PISTAS) {
+      if (!re.test(txt)) continue;
+      const c = G.find(x => semAcDocs(x.nome).includes(nome));
+      if (c) return c.id;
+    }
+  }
+  if (preferida && G.some(x => x.id === preferida)) return preferida;
+  return G[0]?.id || null;
+}
+function listaDaArea(areaNome, texto){
+  const a = semAcDocs(areaNome);
+  if (!a) return null;
+  const tem = id => (DOCSMODELOS||[]).some(m => m.id === id);
+  const tipoDaArea = DOCSTIPOS.find(x => x.checklist_id && tem(x.checklist_id) && semAcDocs(x.area) === a)
+         || DOCSTIPOS.find(x => x.checklist_id && tem(x.checklist_id) && x.area
+              && (semAcDocs(x.area).includes(a) || a.includes(semAcDocs(x.area))));
+  /* Uma área pode ter várias listas — o Previdenciário, uma por benefício; o Trabalhista, o
+     Bancário e o Cível, uma por tipo de caso. */
+  const G = docsDoGrupo(a);
+  if (G.length) return escolherNoGrupo(G, a, texto, tipoDaArea?.checklist_id);
+  if (tipoDaArea) return tipoDaArea.checklist_id;
+  /* Nomes diferentes para a mesma coisa ("Concurso publico" e "Administrativo e concursos";
+     "Consumidor" e "Cível — Consumidor: produto ou serviço"): vale uma palavra comum com mais de
+     quatro letras, e a escolha continua entre as listas do grupo daquela que a palavra achou. */
+  const pal = a.split(/[^a-z]+/).filter(p => p.length > 4);
+  const m2 = (DOCSMODELOS||[]).find(x => pal.some(p => semAcDocs(x.nome).includes(p.slice(0, 6))));
+  if (m2) return escolherNoGrupo(docsDoGrupo(grupoDocs(m2)), a, texto, m2.id);
+  /* Área de palavra curta ("PAD"): vale a lista que tem a palavra inteira no nome. */
+  const m3 = (DOCSMODELOS||[]).find(x => new RegExp('\\b' + a.replace(/[^a-z0-9 ]/g, '') + '\\b').test(semAcDocs(x.nome)));
+  if (m3) return escolherNoGrupo(docsDoGrupo(grupoDocs(m3)), a, texto, m3.id);
+  return null;
+}
+async function carregarListasDocs(){
+  if (DOCSMODELOS !== null) return;
+  const [ml, tp] = await Promise.all([
+    sb.from('checklist_modelo').select('id,nome,itens').eq('ativo', true).order('ordem'),
+    sb.from('tipo_caso').select('area,checklist_id').eq('ativo', true).order('ordem'),
+  ]);
+  DOCSMODELOS = (ml.data || []).map(m => ({ ...m, itens: Array.isArray(m.itens) ? m.itens : [] }));
+  DOCSTIPOS = tp.data || [];
+}
+const textoItemDoc = it => it.t.trim() + (it.obs ? ' (' + it.obs.trim() + ')' : '');
+
 window.abrirDocs = async (id) => {
   const cx = document.getElementById('dc' + id); if (!cx) return;
   if (cx.style.display === 'block') { cx.style.display = 'none'; return; }
   cx.style.display = 'block';
   cx.innerHTML = '<div class="sub" style="margin:0">carregando…</div>';
 
-  const lista = await listaDocumentos();
+  const [lista] = await Promise.all([listaDocumentos(), carregarListasDocs()]);
   /* A ficha é buscada só agora: carregar a de todos os leads encheria a tela à toa. */
   if (DOCSFICHA[id] === undefined) {
     const { data } = await sb.from('ficha').select('respostas').eq('lead_id', id)
@@ -2573,32 +2714,76 @@ window.abrirDocs = async (id) => {
     const r = data?.respostas || null;
     const ent = lista.chave && Array.isArray(r?.[lista.chave]) ? r[lista.chave] : [];
     DOCSFICHA[id] = { temFicha: !!data, entregues: ent };
+    // só os valores escritos: as chaves da ficha existem mesmo quando a resposta é não
+    DOCSFICHATXT[id] = Object.values(r || {}).flat().filter(v => typeof v === 'string' && v.length > 3).join(' ');
   }
-  const { temFicha, entregues } = DOCSFICHA[id];
-  const trouxe = new Set(entregues);
-  const faltam = lista.opcoes.filter(o => !trouxe.has(o));
+  if (DOCSESCOLHA[id] === undefined) {
+    const l = LEADS.find(x => x.id === id);
+    DOCSESCOLHA[id] = listaDaArea(nomeArea(l?.area_id) || l?.area, [l?.resumo, DOCSFICHATXT[id]].filter(Boolean).join(' ')) || 'ficha';
+  }
+  pintarDocsLead(id);
+};
+window.trocarListaDocs = (id, v) => { DOCSESCOLHA[id] = v; pintarDocsLead(id); };
 
+function pintarDocsLead(id){
+  const cx = document.getElementById('dc' + id); if (!cx) return;
+  const l = LEADS.find(x => x.id === id);
+  const escolha = DOCSESCOLHA[id] || 'ficha';
   const linha = (txt, marcado, jaEntregue) => `<label style="display:flex;gap:6px;align-items:flex-start;margin-bottom:4px">
     <input type="checkbox" class="dc-item-${id}" value="${esc(txt)}" ${marcado ? 'checked' : ''}>
     <span class="sub" style="margin:0${jaEntregue ? ';opacity:.55' : ''}">${esc(txt)}${
       jaEntregue ? ' <span class="pill good" style="font-size:10px;padding:0 5px">entregue</span>' : ''}</span></label>`;
 
+  let aviso, corpo;
+  if (escolha === 'ficha') {
+    const lista = DOCSLISTA || { opcoes: DOCS_MINIMO };
+    const { temFicha, entregues } = DOCSFICHA[id];
+    const trouxe = new Set(entregues);
+    const faltam = lista.opcoes.filter(o => !trouxe.has(o));
+    aviso = (!temFicha ? 'Sem ficha de atendimento ainda, então marquei a lista toda — desmarque o que não servir.'
+      : entregues.length ? `A ficha diz que <b>${entregues.length}</b> documento(s) já vieram. Marquei os <b>${faltam.length}</b> que faltam.`
+      : 'A ficha ainda não registra documento entregue nenhum, então marquei a lista toda.')
+      + (lista.modelo ? `<span class="sub" style="display:block;margin:2px 0 0">Lista do bloco "Documentos" da ${esc(lista.modelo).toLowerCase()}.</span>` : '');
+    corpo = lista.opcoes.map(o => linha(o, !trouxe.has(o), trouxe.has(o))).join('');
+  } else {
+    const m = (DOCSMODELOS || []).find(x => x.id === escolha);
+    const itens = (m?.itens || []).filter(it => (it.t || '').trim());
+    const area = nomeArea(l?.area_id) || l?.area || '';
+    const irmas = docsDoGrupo(semAcDocs(area)).length;
+    aviso = (area ? 'Lista da área <b>' + esc(area) + '</b>' + (irmas > 1 ? ' — há ' + irmas + ' listas para ela; confira acima se é a do caso certo' : '') + '.' : '')
+      + ' Desmarque o que não servir para este caso.';
+    corpo = itens.length ? itens.map(it => linha(textoItemDoc(it), true, false)).join('')
+      : '<div class="sub" style="margin:0 0 4px">Esta lista está vazia.</div>';
+  }
   cx.innerHTML = `
-    <div class="sub" style="margin:0 0 6px">${
-      !temFicha ? 'Sem ficha de atendimento ainda, então marquei a lista toda — desmarque o que não servir.'
-      : entregues.length ? `A ficha diz que <b>${entregues.length}</b> documento(s) já vieram.
-          Marquei os <b>${faltam.length}</b> que faltam.`
-      : 'A ficha ainda não registra documento entregue nenhum, então marquei a lista toda.'}
-      ${lista.modelo ? `<span class="sub" style="display:block;margin:2px 0 0">Lista do bloco
-        "Documentos" da ${esc(lista.modelo).toLowerCase()}.</span>` : ''}</div>
-    ${lista.opcoes.map(o => linha(o, !trouxe.has(o), trouxe.has(o))).join('')}
+    <select onchange="trocarListaDocs('${id}', this.value)" style="font-size:11.4px;width:100%;margin-bottom:6px">
+      ${(DOCSMODELOS || []).map(m => `<option value="${m.id}" ${escolha === m.id ? 'selected' : ''}>${esc(m.nome)}</option>`).join('')}
+      <option value="ficha" ${escolha === 'ficha' ? 'selected' : ''}>Bloco "Documentos" da ficha trabalhista</option>
+    </select>
+    <div class="sub" style="margin:0 0 6px">${aviso}</div>
+    ${corpo}
     <input type="text" id="dc-extra-${id}" placeholder="outro documento (separe por vírgula)"
            style="font-size:11.4px;width:100%;margin-top:4px">
     <div class="sub" style="margin:6px 0 0">O texto abre no seu WhatsApp, para você enviar.</div>
-    <div style="margin-top:6px;display:flex;gap:6px;align-items:center">
+    <div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
       <button class="btn ok" style="font-size:11.4px;padding:4px 8px"
         onclick="enviarDocs('${id}')">Abrir no WhatsApp</button>
+      <button class="btn" style="font-size:11.4px;padding:4px 8px"
+        onclick="copiarDocs('${id}')">Copiar o texto</button>
       <span class="sub" id="dc-st-${id}" style="margin:0"></span></div>`;
+}
+function itensDocs(id){
+  const marcados = [...document.querySelectorAll('.dc-item-' + id)].filter(c => c.checked).map(c => c.value);
+  const extra = (document.getElementById('dc-extra-' + id)?.value || '')
+    .split(',').map(t => t.trim()).filter(Boolean);
+  return [...marcados, ...extra];
+}
+window.copiarDocs = async (id) => {
+  const st = document.getElementById('dc-st-' + id);
+  const itens = itensDocs(id);
+  if (!itens.length) { if (st) { st.style.color = 'var(--crit)'; st.textContent = ' marque ao menos um documento'; } return; }
+  try { await navigator.clipboard.writeText(textoDocs(id, itens)); if (st) { st.style.color = 'var(--good)'; st.textContent = ' copiado'; } }
+  catch { if (st) { st.style.color = 'var(--crit)'; st.textContent = ' o navegador não deixou copiar'; } }
 };
 
 /* Monta o texto a partir do que ficou marcado. Quem pede documento depois da consulta
@@ -2615,10 +2800,7 @@ function textoDocs(id, itens){
 
 window.enviarDocs = async (id) => {
   const st = document.getElementById('dc-st-' + id);
-  const marcados = [...document.querySelectorAll('.dc-item-' + id)].filter(c => c.checked).map(c => c.value);
-  const extra = (document.getElementById('dc-extra-' + id)?.value || '')
-    .split(',').map(t => t.trim()).filter(Boolean);
-  const itens = [...marcados, ...extra];
+  const itens = itensDocs(id);
   if (!itens.length) { if (st) { st.style.color = 'var(--crit)';
     st.textContent = ' marque ao menos um documento'; } return; }
   const l = LEADS.find(x => x.id === id);
@@ -2629,7 +2811,9 @@ window.enviarDocs = async (id) => {
   /* O pedido foi feito: o lead avança e o retorno passa a ser daqui a três dias —
      é o prazo em que se cobra sem parecer pressa. */
   const volta = new Date(Date.now() + 3*864e5).toISOString().slice(0,10);
-  await sb.from('lead').update({ etapa: 'documentos', proximo_contato: volta,
+  /* Pedir cedo não faz o lead voltar: quem já está na proposta fica onde está. */
+  const etapa = ['novo','contatado','consulta','documentos'].includes(l.etapa) ? 'documentos' : l.etapa;
+  await sb.from('lead').update({ etapa, proximo_contato: volta,
     atualizado_em: new Date().toISOString() }).eq('id', id);
   telaCaptacao();
 };
@@ -2817,9 +3001,9 @@ function cartaoLead(l){
         onclick="abrirConsulta('${l.id}')">${LEADEV[l.id] ? 'Remarcar' : 'Marcar consulta'}</button>
       ${LEADEV[l.id] ? `<button class="btn" style="font-size:11.4px;padding:4px 8px"
         onclick="desmarcarConsulta('${l.id}')">Desmarcar</button>` : ''}
-      ${['consulta','documentos'].includes(l.etapa) ? `<button class="btn" style="font-size:11.4px;padding:4px 8px"
-        title="monta a lista de documentos e abre o WhatsApp com o texto pronto"
-        onclick="abrirDocs('${l.id}')">Pedir documentos</button>` : ''}
+      <button class="btn" style="font-size:11.4px;padding:4px 8px"
+        title="monta a lista de documentos pela área do lead e abre o WhatsApp com o texto pronto"
+        onclick="abrirDocs('${l.id}')">Pedir documentos</button>
       ${LEADCONV[l.id] ? `<a class="btn" style="font-size:11.4px;padding:4px 8px;text-decoration:none"
         title="a conversa desta pessoa com a assistente do WhatsApp"
         href="#/conversa/${LEADCONV[l.id].id}">Ler a conversa</a>` : ''}
