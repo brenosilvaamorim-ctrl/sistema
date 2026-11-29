@@ -4,7 +4,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <!-- As fontes carregam sem segurar a tela: até chegarem, vale a fonte do sistema. -->
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Jost:wght@400;500&family=Inter:wght@400;500;600;650&display=swap" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Jost:wght@300;400;500&family=Inter:wght@400;500;600;650&display=swap" media="print" onload="this.media='all'">
 <style>
 /* Pele de 11/2026: a paleta da marca do escritório. O fundo pérola e o marrom saem da logo
    (o marrom do monograma vira a cor de destaque, no lugar do azul); o cinza dos textos é o do
@@ -60,16 +60,20 @@ nav.lado .dir a{text-decoration:underline;cursor:pointer}
   .topo-m button{display:grid;place-items:center;width:38px;height:38px;border:1px solid var(--ln);border-radius:9px;background:var(--s1);color:var(--ink);cursor:pointer}
   .topo-m button svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}
   .topo-m .marca{padding:0;margin:0;border:0}
+  .topo-m .marca .mono{width:42px;height:36px}
 }
 @media(prefers-reduced-motion:reduce){nav.lado,nav.lado .seta{transition:none}}
-.marca{display:flex;align-items:center;gap:10px;padding:4px 6px 16px;margin-bottom:8px;border-bottom:1px solid var(--ln)}
+.marca{display:flex;align-items:center;gap:12px;padding:8px 4px 18px;margin-bottom:8px;border-bottom:1px solid var(--ln)}
+/* A marca como na logo (11/2026): monograma marrom à esquerda; à direita o nome em serifa fina
+   numa linha só e, centrado sob ele, ADVOCACIA bem espaçado. */
+.marca .txt{display:flex;flex-direction:column;align-items:center;min-width:0}
 /* O monograma da logo entra como máscara: assim ele pega a cor de destaque e acompanha o modo escuro. */
-.marca .mono{width:40px;height:33px;flex:none;background:var(--serie);
+.marca .mono{width:52px;height:44px;flex:none;background:var(--serie);
   -webkit-mask:url(marca/monograma.png) center/contain no-repeat;mask:url(marca/monograma.png) center/contain no-repeat}
 .marca img{width:31px;height:31px;object-fit:contain;border-radius:6px;flex:none}
-.marca .nome{font:400 13px/1.2 var(--disp);letter-spacing:.08em;text-transform:uppercase;color:var(--i2)}
-.marca .sub2{display:block;font:400 10px/1.3 var(--rot);color:var(--i3);
-  text-transform:uppercase;letter-spacing:.09em;margin-top:2px}
+.marca .nome{font:400 15.5px/1 var(--disp);letter-spacing:.06em;text-transform:uppercase;color:var(--i2);white-space:nowrap}
+.marca .sub2{display:block;font:300 8.6px/1 var(--rot);color:var(--i3);
+  text-transform:uppercase;letter-spacing:.62em;padding-left:.62em;margin-top:8px}
 h1{font-family:var(--disp);font-weight:400;letter-spacing:.01em}
 footer{max-width:1180px;margin:0 auto;padding:0 18px 40px;color:var(--i3);font-size:11.6px;line-height:1.7}
 footer b{color:var(--i2);font-weight:600}
@@ -383,8 +387,15 @@ th{font-family:var(--rot);font-weight:500;letter-spacing:.12em}
 .cartao{background:var(--s1);border:0;box-shadow:var(--sh);border-radius:11px}
 .cartao.arrastando{outline:1px dashed var(--i3)}
 .abas button.on{border-bottom-color:var(--serie)}
-.mono-login{display:block;width:64px;height:54px;margin:0 auto 12px;background:var(--serie);
+.mono-login{display:block;width:96px;height:80px;margin:0 auto 18px;background:var(--serie);
   -webkit-mask:url(marca/monograma.png) center/contain no-repeat;mask:url(marca/monograma.png) center/contain no-repeat}
+/* tela de entrada com a logo inteira, como no papel timbrado */
+.login{max-width:420px;padding:38px 34px 30px;border-radius:18px}
+.login .nome-g{margin:0;font:400 24px/1 var(--disp);letter-spacing:.07em;color:var(--i2)}
+.login .sub-g{font:300 11px/1 var(--rot);letter-spacing:.7em;padding-left:.7em;color:var(--i3);margin-top:12px}
+.login p{margin:24px 0 16px}
+.login input{padding:10px 12px}
+.login .btn.ok{background:var(--serie);border-color:var(--serie);color:var(--s1);padding:10px;font-size:13.5px}
 
 /* ---- Captação: resultados por período (11/2026) ---- */
 .per{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 14px}
@@ -432,7 +443,8 @@ let USER = null, ESC_CARREGADO = false;
 function telaLogin(msg){
   document.body.classList.remove('com-menu');
   app.innerHTML = `<div class="login">
-    <span class="mono-login" role="img" aria-label="BA"></span><h1>Breno S. Amorim Advocacia</h1>
+    <span class="mono-login" role="img" aria-label="BA"></span>
+    <h1 class="nome-g">BRENO S. AMORIM</h1><div class="sub-g">ADVOCACIA</div>
     <p>Sistema interno. Entre com seu e-mail — enviamos um link de acesso, sem senha para decorar.</p>
     <input id="em" type="email" placeholder="seu@email.com" autocomplete="email">
     <button class="btn ok" id="go">Receber link de acesso</button>
@@ -619,8 +631,12 @@ function menu(atual){
   const marca = ESC_LOGO
     ? `<img src="${ESC_LOGO}" alt="">`
     : `<span class="mono" role="img" aria-label="BA"></span>`;
-  const cab = `<div class="marca">${marca}<div><span class="nome">${esc(ESC_NOME)}</span>
-      <span class="sub2">sistema interno</span></div></div>`;
+  /* "Breno S. Amorim Advocacia" vira a logo: o nome em cima, ADVOCACIA espaçado embaixo. Um nome
+     que não termine em "advocacia" fica inteiro em cima, com "sistema interno" embaixo. */
+  const [nomeM, subM] = /\s+advocacia$/i.test(ESC_NOME)
+    ? [ESC_NOME.replace(/\s+advocacia$/i, ''), 'advocacia'] : [ESC_NOME, 'sistema interno'];
+  const cab = `<div class="marca">${marca}<div class="txt"><span class="nome">${esc(nomeM)}</span>
+      <span class="sub2">${esc(subM)}</span></div></div>`;
   return `<div class="topo-m"><button aria-label="Abrir o menu" onclick="document.body.classList.add('menu-aberto')">
       <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>${cab}</div>
     <div class="veu-m" onclick="document.body.classList.remove('menu-aberto')"></div>
