@@ -14594,13 +14594,14 @@ window.bancCopiarQuadro = async i => {
   try { await navigator.clipboard.writeText(tx); st.textContent = 'quadro copiado (anonimizado)'; } catch { prompt('Copie o quadro:', tx); }
 };
 /* ---------- taxa atual do Bacen, sempre à vista na lista do módulo ----------
-   Ao abrir o Bancário, mostra a média mais recente já divulgada de cada modalidade (o que está
-   guardado em banc_media) e, se a leitura tiver mais de 12 horas, pergunta de novo ao Bacen pela
-   função media-bacen ({ ultima: true }). Serve para a triagem no atendimento: a taxa do contrato
+   Ao abrir o Bancário, mostra a média mais recente guardada em banc_media e pergunta ao Bacen pelo
+   último mês divulgado (função media-bacen, { ultima: true }) — uma vez a cada 12 horas por sessão,
+   ou no botão. Não basta olhar a data de gravação do cache: ele também guarda meses antigos,
+   consultados para contratos, e um deles gravado hoje não é a taxa atual. Serve para a triagem no atendimento: a taxa do contrato
    do cliente contra a média de hoje e a régua de 1,5 ×. Para a inicial, vale a média do mês da
    contratação, que fica no quadro de juros de cada análise. */
 const BANC_SERIES_ATUAL = [25464, 29977, 25468, 25466];
-let BANC_ATUAL = {};
+let BANC_ATUAL = {}, BANC_ATUAL_EM = 0;
 function bancBlocoTaxaAtual(){
   const linhas = BANC_SERIES_ATUAL.map(s => { const x = BANC_ATUAL[s] || {}, nome = BANC_SERIES.find(([k]) => k === s)?.[1] || '';
     return `<tr><td><b>${esc(nome)}</b><div class="sub">SGS ${s} · <a class="lnk" target="_blank" href="${BANC_SGS_LINK(s)}">ver a série</a></div></td>
@@ -14617,8 +14618,8 @@ function bancPintarTaxaAtual(){ const el = document.getElementById('banc-atual')
 window.bancAtualizarTaxas = async (forcar) => {
   const r = await sb.from('banc_media').select('serie,mes,taxa,buscado_em').in('serie', BANC_SERIES_ATUAL).order('mes', { ascending: false });
   if (!r.error) for (const x of r.data || []) if (!BANC_ATUAL[x.serie]?.mes || BANC_ATUAL[x.serie].mes < x.mes) BANC_ATUAL[x.serie] = { ...x };
-  const velho = s => forcar || !BANC_ATUAL[s]?.buscado_em || Date.now() - new Date(BANC_ATUAL[s].buscado_em) > 12 * 3600e3;
-  const fila = BANC_SERIES_ATUAL.filter(velho);
+  const fila = forcar || Date.now() - BANC_ATUAL_EM > 12 * 3600e3 ? [...BANC_SERIES_ATUAL] : [];
+  if (fila.length) BANC_ATUAL_EM = Date.now();
   for (const s of fila) BANC_ATUAL[s] = { ...(BANC_ATUAL[s] || {}), carregando: true, erro: null };
   bancPintarTaxaAtual();
   await Promise.all(fila.map(async s => {
