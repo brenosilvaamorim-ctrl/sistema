@@ -3235,6 +3235,18 @@ window.novoLead = async (ev, abrirAFicha) => {
   if (abrirAFicha) return abrirFicha(data.id);
   telaCaptacao();
 };
+/* Trocar a área no cartão: grava, e a lista de documentos volta a ser escolhida pela área
+   nova (se o painel estiver aberto, ele se refaz). Sem recarregar o quadro, para não fechar
+   o que estiver aberto nos outros cartões. */
+window.mudarAreaLead = async (id, areaId) => {
+  const { error } = await sb.from('lead').update({ area_id: areaId || null, atualizado_em: new Date().toISOString() }).eq('id', id);
+  if (error) return alert('Não deu para trocar a área: ' + error.message);
+  const l = LEADS.find(x => x.id === id);
+  if (l) { l.area_id = areaId || null; l.area_nome = AREAS.find(a => a.id === areaId)?.nome; }
+  delete DOCSESCOLHA[id];
+  const cx = document.getElementById('dc' + id);
+  if (cx && cx.style.display === 'block') { cx.style.display = 'none'; abrirDocs(id); }
+};
 window.moverLead = async (id, etapa) => {
   const { error } = await sb.from('lead').update({ etapa, atualizado_em: new Date().toISOString() }).eq('id', id);
   if (error) alert(error.message); else telaCaptacao();
@@ -3699,7 +3711,10 @@ function cartaoLead(l){
   const wa = l.telefone ? linkWa(l.telefone, `Olá, ${nomeProprio((l.nome||'').split(' ')[0])}! Aqui é do escritório Breno S. Amorim Advocacia.`) : null;
   return `<div class="cartao">
     <div class="tit">${esc(l.nome)}</div>
-    <div class="sub" style="margin:2px 0 6px">${esc(l.area_nome || 'área não definida')}
+    <div class="sub" style="margin:2px 0 6px"><select onchange="mudarAreaLead('${l.id}', this.value)"
+        title="a área decide a lista de documentos" style="font-size:11px;padding:1px 2px;max-width:170px">
+        <option value="">área não definida</option>
+        ${AREAS.map(a=>`<option value="${a.id}" ${a.id===l.area_id?'selected':''}>${esc(a.nome)}</option>`).join('')}</select>
       · ${esc(l.origem_nome || 'origem não informada')} · entrou ${br(l.criado_em)}</div>
     ${l.resumo ? `<div class="sub" style="margin-bottom:6px">${esc(l.resumo.slice(0,120))}</div>` : ''}
     ${d !== null ? `<span class="pill ${d<0?'crit':(d<=1?'ser':'good')}">contato ${br(l.proximo_contato)}</span>` : ''}
@@ -5482,6 +5497,9 @@ async function telaCaso(id){
   CASODOCS = cd.data || []; CASOMODELOS = cm.data || []; CASOASSIN = asg.data || [];
   CASOHON = (hn.data || [])[0] || null;
   CASOTIPOS = tpc.data || []; CASOFATOS = ftx.data || [];
+  /* A área do caso se troca aqui também (e não só na tela Processos, onde só aparece caso
+     com processo): é dela que sai a lista de documentos. */
+  if (!AREAS.length) AREAS = (await sb.from('area_atuacao').select('id,nome').eq('ativo', true).order('ordem')).data || [];
   CASOFICHA = ((await sb.from('ficha').select('id,situacao,modelo:modelo_id(nome)').eq('caso_id', id).limit(1)).data||[])[0] || null;
   await carregarTags().catch(()=>{});
   const procIds = CASOPROC.map(p => p.id);
@@ -5874,6 +5892,15 @@ async function telaCaso(id){
     <!-- De onde veio o cliente. Quando o caso nasce de um lead, a origem vem junto;
          quando é cadastrado direto aqui, ninguém informava — e sem isso não dá para
          saber qual canal paga as contas. Grava na hora, sem botão. -->
+    <div style="padding:0 18px 8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <span class="sub" style="margin:0">Área:</span>
+      <select onchange="mudarAreaCaso('${c.id}', this.value)" style="min-width:230px">
+        <option value="">— sem área —</option>
+        ${AREAS.map(a=>`<option value="${a.id}" ${a.id===c.area_id?'selected':''}>${esc(a.nome)}</option>`).join('')}
+      </select>
+      <span class="sub" id="ar-st" style="margin:0"></span>
+      <span class="sub" style="margin:0">A lista sai de Escritório → Áreas de atuação.</span>
+    </div>
     <div style="padding:0 18px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <span class="sub" style="margin:0">Origem do lead:</span>
       <select onchange="mudarOrigemCaso('${c.id}', this.value, this, 'origem_id')" style="min-width:230px">
@@ -11488,6 +11515,20 @@ window.salvarCampos = async (casoId) => {
 /* De onde veio o cliente deste caso. Grava direto na troca do seletor, como a
    área na aba Processos: é um campo de um toque, e pedir um botão faria com que
    ficasse para depois — que é como ele ficou vazio em quase todos os casos. */
+window.mudarAreaCaso = async (casoId, areaId) => {
+  const st = document.getElementById('ar-st');
+  const diz = (txt, cor) => { if (st) { st.style.color = cor || 'var(--i3)'; st.textContent = txt; } };
+  const nome = AREAS.find(a => a.id === areaId)?.nome ?? null;
+  diz('guardando…');
+  // `area` (texto) vai junto: as visões e os relatórios antigos ainda leem o nome
+  const { error } = await sb.from('caso')
+    .update({ area_id: areaId || null, area: nome, atualizado_em: new Date().toISOString() }).eq('id', casoId);
+  if (error) return diz('não deu: ' + error.message, 'var(--crit)');
+  if (typeof CASO !== 'undefined' && CASO && CASO.id === casoId) Object.assign(CASO, { area_id: areaId || null, area: nome });
+  registrarAcao('definiu', 'caso', 'área: ' + (nome || 'sem área'));
+  diz('guardado ✓', 'var(--good)');
+  if (st) setTimeout(() => { if (st.textContent === 'guardado ✓') st.textContent = ''; }, 2500);
+};
 window.mudarOrigemCaso = async (casoId, origemId, el, campo) => {
   campo = campo || 'origem_id';
   const st = document.getElementById('og-st');

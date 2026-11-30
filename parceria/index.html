@@ -1118,6 +1118,16 @@ async function telaCaso(id){
   </div>
   </section>
   <section class="aba" data-aba="cadastro"${CASOABA.aba==='cadastro'?'':' hidden'}>
+  <div class="card"><h2>Área do caso</h2>
+    <p class="nota">É a área que decide a lista de documentos sugerida. A lista de áreas é a do escritório.</p>
+    <div style="padding:0 18px 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <select onchange="mudarAreaCaso('${caso.id}', this.value)" style="min-width:230px">
+        <option value="">— sem área —</option>
+        ${AREAS.map(a=>`<option value="${a.id}" ${a.id===caso.area_id?'selected':''}>${esc(a.nome)}</option>`).join('')}
+      </select>
+      <span class="sub" id="ar-st" style="margin:0"></span>
+    </div>
+  </div>
   <div class="card"><h2>Etiquetas</h2>
     <p class="nota">O vocabulário é o do escritório — criar etiqueta nova continua sendo de lá.
       Aqui se pendura e se tira nos casos que são nossos.</p>
@@ -2953,7 +2963,10 @@ function cartaoLead(l){
   const parado = Math.round((Date.now() - Date.parse(l.atualizado_em || l.criado_em))/864e5);
   return `<div class="cartao">
     <div class="tit">${esc(l.nome)}</div>
-    <div class="sub" style="margin:2px 0 6px">${esc(nomeArea(l.area_id) || l.area || 'área não definida')}
+    <div class="sub" style="margin:2px 0 6px"><select onchange="mudarAreaLead('${l.id}', this.value)"
+        title="a área decide a lista de documentos" style="font-size:11px;padding:1px 2px;max-width:170px">
+        <option value="">área não definida</option>
+        ${AREAS.map(a=>`<option value="${a.id}" ${a.id===l.area_id?'selected':''}>${esc(a.nome)}</option>`).join('')}</select>
       · ${esc([nomeOrigem(l.origem_id), nomeOrigem(l.origem2_id)].filter(Boolean).join(' + ')
         || l.origem || 'origem não informada')} · entrou ${br(l.criado_em)}</div>
     ${PAPEL[l.id] ? `<button class="btn" style="font-size:11.4px;padding:3px 8px;margin-bottom:6px"
@@ -3147,6 +3160,28 @@ window.novoLead = async (ev, abrirAFicha) => {
   telaCaptacao();
 };
 
+/* Trocar a área no cartão: grava, e a lista de documentos volta a ser escolhida pela área
+   nova (se o painel estiver aberto, ele se refaz). */
+window.mudarAreaLead = async (id, areaId) => {
+  const { error } = await sb.from('lead').update({ area_id: areaId || null, area: nomeArea(areaId) || null,
+    atualizado_em: new Date().toISOString() }).eq('id', id);
+  if (error) return alert('Não deu para trocar a área: ' + error.message);
+  const l = LEADS.find(x => x.id === id);
+  if (l) { l.area_id = areaId || null; l.area = nomeArea(areaId) || null; }
+  delete DOCSESCOLHA[id];
+  const cx = document.getElementById('dc' + id);
+  if (cx && cx.style.display === 'block') { cx.style.display = 'none'; abrirDocs(id); }
+};
+window.mudarAreaCaso = async (casoId, areaId) => {
+  const st = document.getElementById('ar-st');
+  if (st) { st.style.color = 'var(--i3)'; st.textContent = 'guardando…'; }
+  // `area` (texto) vai junto, como no escritório: as visões antigas ainda leem o nome
+  const { error } = await sb.from('caso').update({ area_id: areaId || null, area: nomeArea(areaId) || null,
+    atualizado_em: new Date().toISOString() }).eq('id', casoId);
+  if (!sim(st, error)) return;
+  st.style.color = 'var(--good)'; st.textContent = 'guardado ✓';
+  setTimeout(() => telaCaso(casoId), 600);
+};
 window.moverLead = async (id, etapa) => {
   const { error } = await sb.from('lead').update({ etapa, atualizado_em: new Date().toISOString() }).eq('id', id);
   if (error) return alert('Não deu certo: ' + error.message);
