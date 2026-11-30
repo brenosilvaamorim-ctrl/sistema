@@ -6275,7 +6275,7 @@ window.relatorioFinanceiroPdf = async () => {
       sb.from('lancamento').select('*,categoria:categoria_id(nome),cliente:cliente_id(nome)').order('vencimento'),
       sb.from('cliente').select('id,nome').order('nome'),
       sb.from('nota_fiscal').select('id,lancamento_id,numero_nfse,situacao').not('lancamento_id','is',null).in('situacao',['rascunho','enviando','emitida']),
-      sb.from('parceiro').select('id,nome,escritorio,razao_social,cnpj,percentual_padrao,ativo').order('nome') ]);
+      sb.from('parceiro').select('id,nome,escritorio,razao_social,cnpj,oab,uf_oab,percentual_padrao,ativo').order('nome') ]);
     LANC = lc.data || []; CLI2 = cl.data || []; PARC_FIN = pa.data || [];
     NF_LANC = {}; for (const n of (nf.data||[])) { const j = NF_LANC[n.lancamento_id]; if (!j || n.situacao === 'emitida') NF_LANC[n.lancamento_id] = n; }
   }
@@ -7122,7 +7122,7 @@ Fica no grupo **Escritório**. Emite a NFS-e direto no **Emissor Nacional**, ass
 
 **O caminho mais curto.** No Financeiro, depois de dar baixa num recebimento, clique em **Nota** ao lado dele. A tela abre com cliente, caso, valor e competência já preenchidos. Confira a descrição e emita. A resposta do governo vem na hora: número da nota, ou o motivo da recusa.
 
-**Com parceria.** Marque *Houve parceria* e escolha se a nota sai **só pela parte do escritório** ou **pelo total recebido** (quando o parceiro não emite nota, por exemplo por não ter CNPJ). Escolha o escritório parceiro, informe o total recebido e o que foi repassado. Pela parte do escritório, o valor da nota é a diferença, e a descrição sai no modelo do escritório, citando o art. 15, § 9º, do EAOAB, a razão social e o CNPJ do parceiro e os dois valores. Razão social e CNPJ ficam guardados no cadastro do parceiro para a próxima vez.
+**Com parceria.** Marque *Houve parceria* e escolha se a nota sai **só pela parte do escritório** ou **pelo total recebido** (quando o parceiro não emite nota, por exemplo por não ter CNPJ). Escolha o escritório parceiro, informe o total recebido e o que foi repassado. Pela parte do escritório, o valor da nota é a diferença, e a descrição sai no modelo do escritório, citando o art. 15, § 9º, do EAOAB, a razão social e o CNPJ do parceiro e os dois valores. Razão social e CNPJ ficam guardados no cadastro do parceiro para a próxima vez. **Parceiro advogado sem CNPJ** (pessoa física): deixe o CNPJ em branco, informe o nome completo, a OAB (ex.: 57813/PE) e se a descrição diz "ao advogado" ou "à advogada"; a nota sai só pela parte do escritório do mesmo jeito, porque o § 9º também vale para a receita repassada a outros advogados.
 
 **O que o sistema exige do cliente.** CPF ou CNPJ, sempre. Para pessoa física o endereço é opcional; para empresa (ou com ISS retido) o governo exige endereço completo — logradouro com número, bairro e CEP.
 
@@ -8251,8 +8251,8 @@ window.finParceiroMudou = sel => {
   form.querySelectorAll('.fin-com-parc').forEach(e => e.style.display = sel.value ? '' : 'none');
   if (novo) { form.elements.parceiro_nome.focus(); return finPrevia(); }
   const p = PARC_FIN.find(x => x.id === sel.value);
-  // parceiro sem CNPJ não emite nota: sugere a nota pelo total
-  if (p) form.elements.nota_sobre_total.value = so(p.cnpj).length === 14 ? 'parte' : 'total';
+  // parceiro sem CNPJ nem OAB não emite nota: sugere a nota pelo total
+  if (p) form.elements.nota_sobre_total.value = so(p.cnpj).length === 14 || so(p.oab) ? 'parte' : 'total';
   if (p?.percentual_padrao && !campo.value) campo.value = String(p.percentual_padrao).replace('.', ',');
   if (!p) campo.value = '';
   finPrevia();
@@ -8381,7 +8381,7 @@ async function telaFinanceiro(){
     sb.from('categoria_financeira').select('id,nome,tipo').order('nome'),
     sb.from('cliente').select('id,nome').order('nome'),
     sb.from('nota_fiscal').select('id,lancamento_id,numero_nfse,situacao').not('lancamento_id','is',null).in('situacao',['rascunho','enviando','emitida']),
-    sb.from('parceiro').select('id,nome,escritorio,razao_social,cnpj,percentual_padrao,ativo').order('nome'),
+    sb.from('parceiro').select('id,nome,escritorio,razao_social,cnpj,oab,uf_oab,percentual_padrao,ativo').order('nome'),
   ]);
   if (lc.error) return erro(lc.error.message);
   // recebimento → nota: emitida vale mais que rascunho
@@ -8662,7 +8662,7 @@ async function telaNotas(){
     sb.from('nota_fiscal').select('id,origem,lancamento_id,cliente_id,caso_id,parceiro_id,ambiente,serie,numero_dps,competencia,valor_servico,valor_total_recebido,valor_parceria,iss_retido,descricao,tomador,situacao,chave_acesso,numero_nfse,emitida_em,erros,cancelada_em,motivo_cancelamento,criado_em')
       .order('criado_em', { ascending:false }).limit(300),
     sb.from('cliente').select('id,nome,tipo,cpf_cnpj,endereco,cep,cidade,uf').order('nome'),
-    sb.from('parceiro').select('id,nome,escritorio,razao_social,cnpj,ativo').order('nome'),
+    sb.from('parceiro').select('id,nome,escritorio,razao_social,cnpj,oab,uf_oab,ativo').order('nome'),
     sb.from('caso').select('id,titulo,cliente_id').order('titulo').limit(3000),
     sb.from('processo').select('id,caso_id,numero_cnj,numero_formatado').limit(5000),
     sb.from('lancamento').select('id,descricao,valor,pagamento,vencimento,cliente_id,caso_id,situacao,tipo,parcela,total_parcelas,parceiro_id,percentual_parceiro,nota_sobre_total,cliente:cliente_id(nome)')
@@ -8751,16 +8751,23 @@ function desenharNotas(){
           <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="nf-base" ${f.nota_total?'':'checked'} onchange="nfSet('nota_total',false,true)">
             <span><b>Nota só pela parte do escritório</b> — o parceiro emite a dele (art. 15, § 9º, EAOAB)</span></label>
           <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="nf-base" ${f.nota_total?'checked':''} onchange="nfSet('nota_total',true,true)">
-            <span><b>Nota pelo total recebido</b> — o parceiro não emite nota (ex.: não tem CNPJ)</span></label>
+            <span><b>Nota pelo total recebido</b> — o parceiro não emite nota (ex.: não tem CNPJ nem OAB)</span></label>
         </div>
-        <label class="nfc" style="flex:2;min-width:220px"><span class="sub">Escritório parceiro</span>
+        <label class="nfc" style="flex:2;min-width:220px"><span class="sub">Parceiro (escritório ou advogado)</span>
           <select onchange="nfSet('parceiro_id',this.value,true)"><option value="">— escolher —</option>
             ${NF.parc.filter(p=>p.ativo!==false).map(p=>`<option value="${p.id}" ${f.parceiro_id===p.id?'selected':''}>${esc(p.razao_social||p.escritorio||p.nome)}</option>`).join('')}
           </select></label>
-        <label class="nfc" style="flex:2;min-width:240px"><span class="sub">Razão social do parceiro (como no CNPJ)</span>
+        <label class="nfc" style="flex:2;min-width:240px"><span class="sub">Razão social (como no CNPJ) ou nome completo do advogado</span>
           <input type="text" value="${esc(f.parc_razao ?? parc?.razao_social ?? parc?.escritorio ?? '')}" oninput="nfSet('parc_razao',this.value)" ${parc?'':'disabled'}></label>
         <label class="nfc" style="min-width:170px"><span class="sub">CNPJ do parceiro${f.nota_total?' (opcional)':''}</span>
           <input type="text" value="${esc(f.parc_cnpj ?? nfDoc(parc?.cnpj||''))}" oninput="nfSet('parc_cnpj',this.value)" ${parc?'':'disabled'} placeholder="00.000.000/0000-00"></label>
+        ${parc && !f.nota_total && so(f.parc_cnpj ?? parc.cnpj).length !== 14 ? `
+        <label class="nfc" style="min-width:130px"><span class="sub">OAB (sem CNPJ)</span>
+          <input type="text" value="${esc(f.parc_oab ?? nfOab(parc))}" oninput="nfSet('parc_oab',this.value)" placeholder="57813/PE"></label>
+        <label class="nfc" style="min-width:130px"><span class="sub">Na descrição</span>
+          <select onchange="nfSet('parc_trat',this.value,true)"><option value="">— escolher —</option>
+            <option value="o" ${f.parc_trat==='o'?'selected':''}>ao advogado</option>
+            <option value="a" ${f.parc_trat==='a'?'selected':''}>à advogada</option></select></label>` : ''}
         <label class="nfc" style="min-width:150px"><span class="sub">Total recebido (R$)</span>
           <input type="text" inputmode="decimal" value="${esc(f.total||'')}" oninput="nfSet('total',this.value)" onchange="desenharNotas()" placeholder="20.721,90"></label>
         <label class="nfc" style="min-width:150px"><span class="sub">Repassado ao parceiro (R$)</span>
@@ -8769,7 +8776,7 @@ function desenharNotas(){
           <b style="font-size:17px;padding-top:4px">${valorNota>0 ? rs(valorNota) : '—'}</b></div>
         <p class="nota" style="margin:0;width:100%">${f.nota_total
           ? 'A nota sai pelo total; o repasse informado vai para o Financeiro como saída ao parceiro.'
-          : 'Vale o que foi efetivamente repassado, não o percentual combinado. Razão social e CNPJ ficam salvos no cadastro do parceiro.'}</p>
+          : 'Vale o que foi efetivamente repassado, não o percentual combinado. Razão social, CNPJ e OAB ficam salvos no cadastro do parceiro. Advogado sem CNPJ: informe a OAB (art. 15, § 9º, também vale para repasse a outros advogados).'}</p>
       </div>` : `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
         <label class="nfc" style="min-width:160px"><span class="sub">Valor da nota (R$)</span>
           <input type="text" inputmode="decimal" value="${esc(f.valor||'')}" oninput="nfSet('valor',this.value)" placeholder="0,00"></label></div>`}
@@ -8872,12 +8879,28 @@ function nfDescricao(){
   if (f.parceria && !f.nota_total) {
     const parc = NF.parc.find(p => p.id === f.parceiro_id);
     const razao = String(f.parc_razao ?? parc?.razao_social ?? parc?.escritorio ?? '').trim().toUpperCase() || '[ESCRITÓRIO PARCEIRO]';
-    const cnpj = nfDoc(f.parc_cnpj ?? parc?.cnpj ?? '') || '[CNPJ]';
+    const cnpjDig = so(f.parc_cnpj ?? parc?.cnpj ?? '');
     const tot = nfNum(f.total), rep = nfNum(f.repasse);
-    return `HONORÁRIOS REFERENTES AO PROCESSO N. ${proc || '[PROCESSO]'}. O valor desta nota fiscal corresponde efetivamente à parcela da receita que coube ao ora emitente, com exclusão da receita transferida a título de parceria ao escritório ${razao}, inscrito no CNPJ/MF sob o n. ${cnpj}, nos termos do art. 15, § 9º, da Lei n. 8.906/94. Valor total dos honorários recebidos na ocasião: R$ ${tot>0?nfValor(tot):'[TOTAL]'}; Valor transferido a título de parceria: R$ ${rep>0?nfValor(rep):'[REPASSE]'}.`;
+    // Advogado pessoa física (sem CNPJ) é identificado pela OAB; o § 9º do art. 15
+    // fala em receita transferida "a outros advogados ou a sociedades".
+    let quem;
+    if (cnpjDig.length === 14 || !parc) quem = `ao escritório ${razao}, inscrito no CNPJ/MF sob o n. ${nfDoc(cnpjDig) || '[CNPJ]'}`;
+    else {
+      const oab = nfOabPartes(f.parc_oab ?? nfOab(parc));
+      const nome = String(f.parc_razao ?? parc?.razao_social ?? parc?.nome ?? '').trim() || '[ADVOGADO]';
+      const trat = f.parc_trat === 'a' ? 'à advogada' : f.parc_trat === 'o' ? 'ao advogado' : '[ao advogado / à advogada]';
+      quem = `${trat} ${nome}, ${oab ? `OAB/${oab.uf} ${oab.num}` : '[OAB]'}`;
+    }
+    return `HONORÁRIOS REFERENTES AO PROCESSO N. ${proc || '[PROCESSO]'}. O valor desta nota fiscal corresponde efetivamente à parcela da receita que coube ao ora emitente, com exclusão da receita transferida a título de parceria ${quem}, nos termos do art. 15, § 9º, da Lei n. 8.906/94. Valor total dos honorários recebidos na ocasião: R$ ${tot>0?nfValor(tot):'[TOTAL]'}; Valor transferido a título de parceria: R$ ${rep>0?nfValor(rep):'[REPASSE]'}.`;
   }
   return proc ? `HONORÁRIOS ADVOCATÍCIOS REFERENTES AO PROCESSO N. ${proc}.` : (c?.descricao_padrao || 'Honorários advocatícios.');
 }
+/* OAB do parceiro: "57813/PE", "PE 57813" ou "57.813-PE" viram { num, uf }. */
+function nfOabPartes(t){
+  const num = so(t), uf = (String(t||'').toUpperCase().match(/[A-Z]{2}/) || [''])[0];
+  return num && uf ? { num, uf } : null;
+}
+const nfOab = p => p?.oab ? `${p.oab}${p.uf_oab ? '/' + p.uf_oab : ''}` : '';
 window.nfDescMudou = v => { NF.form.descricao = v; if (NF.portal) { NF.portal = null; document.getElementById('nf-portal')?.remove(); } if (!NF.descEditada) { NF.descEditada = true; } };
 window.nfDescAuto = () => { NF.descEditada = false; desenharNotas(); };
 window.nfSet = (k, v, redesenhar) => {
@@ -8885,7 +8908,7 @@ window.nfSet = (k, v, redesenhar) => {
   if (k === 'cliente_id') { const c = NF.casos.find(x => x.id === NF.form.caso_id); if (c && c.cliente_id !== v) NF.form.caso_id = ''; }
   if (k === 'caso_id') { const ps = NF.procs.filter(p => p.caso_id === v); if (ps.length === 1) NF.form.processo = ps[0].numero_formatado || ps[0].numero_cnj;
     const c = NF.casos.find(x => x.id === v); if (c?.cliente_id && !NF.form.cliente_id) NF.form.cliente_id = c.cliente_id; }
-  if (k === 'parceiro_id') { delete NF.form.parc_razao; delete NF.form.parc_cnpj; }
+  if (k === 'parceiro_id') { delete NF.form.parc_razao; delete NF.form.parc_cnpj; delete NF.form.parc_oab; delete NF.form.parc_trat; }
   if (k === 'cliente_id') { const cl = NF.cli.find(x => x.id === v); if (so(cl?.cpf_cnpj).length !== 14) NF.form.iss_retido = false; }
   if (redesenhar) return desenharNotas();
   // sem redesenhar (para não perder o foco do campo): só atualiza a descrição
@@ -8918,15 +8941,17 @@ async function nfValidar(){
   if (doc.length !== 11 && doc.length !== 14) return alert('O cliente está sem CPF/CNPJ no cadastro. Corrija em Clientes antes.');
   if (!f.competencia || f.competencia > hoje()) return alert('A competência não pode ser depois de hoje.');
   const descricao = String(f.descricao||'').trim();
-  if (/\[(PROCESSO|TOTAL|REPASSE|CNPJ|ESCRITÓRIO PARCEIRO)\]/.test(descricao)) return alert('A descrição ainda tem campos por preencher entre colchetes.');
+  if (/\[(PROCESSO|TOTAL|REPASSE|CNPJ|ESCRITÓRIO PARCEIRO|OAB|ADVOGADO|ao advogado \/ à advogada)\]/.test(descricao)) return alert('A descrição ainda tem campos por preencher entre colchetes.');
   let corpo = { acao:'emitir', cliente_id: cli.id, caso_id: f.caso_id || null, lancamento_id: f.lancamento_id || null,
     competencia: f.competencia, descricao, iss_retido: !!f.iss_retido };
   if (f.parceria) {
     const parc = NF.parc.find(p => p.id === f.parceiro_id);
-    if (!parc) return alert('Escolha o escritório parceiro.');
+    if (!parc) return alert('Escolha o parceiro.');
     const razao = String(f.parc_razao ?? parc.razao_social ?? parc.escritorio ?? '').trim();
     const cnpj = so(f.parc_cnpj ?? parc.cnpj);
-    if (!f.nota_total && (!razao || cnpj.length !== 14)) return alert('Informe a razão social e o CNPJ do parceiro (ou marque "nota pelo total").');
+    const oab = cnpj.length === 14 ? null : nfOabPartes(f.parc_oab ?? nfOab(parc));
+    if (!f.nota_total && (!razao || (cnpj.length !== 14 && !oab)))
+      return alert('Informe a razão social e o CNPJ do parceiro, ou, se for advogado sem CNPJ, o nome e a OAB (ou marque "nota pelo total").');
     if (cnpj && cnpj.length !== 14) return alert('O CNPJ do parceiro tem 14 dígitos. Confira, ou deixe em branco.');
     const tot = nfNum(f.total), rep = nfNum(f.repasse);
     if (!(tot > 0) || !(rep > 0) || rep >= tot) return alert('Confira o total recebido e o valor repassado.');
@@ -8934,6 +8959,7 @@ async function nfValidar(){
     const mudou = {};
     if (razao && razao !== (parc.razao_social||'')) mudou.razao_social = razao;
     if (cnpj && cnpj !== so(parc.cnpj)) mudou.cnpj = cnpj;
+    if (oab && (oab.num !== so(parc.oab) || oab.uf !== (parc.uf_oab||''))) { mudou.oab = oab.num; mudou.uf_oab = oab.uf; }
     if (Object.keys(mudou).length) {
       const { error } = await sb.from('parceiro').update(mudou).eq('id', parc.id);
       if (error) return alert('Não consegui salvar os dados do parceiro: ' + error.message);
@@ -9419,7 +9445,7 @@ async function nfPosEmissao({ notaId, corpo, numero, rascunhoId, repassePago }){
     escritorio_id: NF.cfg.escritorio_id, tipo: 'saida', descricao: `Repasse de parceria — NF ${numero || ''}`.trim(),
     contraparte: nome, cliente_id: corpo.cliente_id || null, caso_id: corpo.caso_id || null,
     valor: Number(corpo.valor_parceria), vencimento: hoje(), situacao: pago ? 'pago' : 'previsto', pagamento: pago ? hoje() : null,
-    nota_fiscal_id: notaId, observacoes: parc?.cnpj ? 'CNPJ do parceiro: ' + nfDoc(parc.cnpj) : null,
+    nota_fiscal_id: notaId, observacoes: parc?.cnpj ? 'CNPJ do parceiro: ' + nfDoc(parc.cnpj) : parc?.oab ? 'OAB do parceiro: ' + nfOab(parc) : null,
   });
   if (error && !/lancamento_repasse_nota_uk|duplicate/.test(error.message))
     alert('A nota saiu, mas não consegui lançar o repasse no Financeiro: ' + error.message + '\nLance à mão.');
