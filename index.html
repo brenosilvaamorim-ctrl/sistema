@@ -466,6 +466,20 @@ const esc = s => String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;',
 const so = s => String(s??'').replace(/\D/g,'');
 const nomeProprio = s => String(s||'').toLowerCase().replace(/(^|\s|')\p{L}/gu, c => c.toUpperCase());
 const rs = v => Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+/* Valor digitado à mão, no jeito brasileiro ou não: "13.909,97", "13909,97", "13909.97" e "5.000"
+   dão o mesmo número. O leitor antigo tirava todo ponto, e "13909.97" virava R$ 1.390.997.
+   Ponto seguido de três dígitos no fim é milhar; com um ou dois, é decimal. Vazio dá null;
+   o que não for número dá NaN, para quem chamou avisar. */
+const valorBR = bruto => {
+  let t = String(bruto ?? '').replace(/[^\d,.-]/g, '');
+  if (!t.trim()) return null;
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  else if (/\.\d{3}$/.test(t) || (t.match(/\./g) || []).length > 1) t = t.replace(/\./g, '');
+  return Number(t);
+};
+/* Data de decisão guardada ao meio-dia de Recife: gravada à meia-noite UTC, o dia 26
+   virava 25 na tela de quem está três horas atrás. */
+const diaParaTs = d => d ? d + 'T12:00:00-03:00' : null;
 function sit(r){ if(r<0) return ['crit','▲','Vencido']; if(r<=2) return ['crit','▲','Urgente'];
   if(r<=5) return ['ser','●','Atenção']; if(r<=10) return ['warn','●','Próximo']; return ['good','●','No prazo']; }
 let USER = null, ESC_CARREGADO = false;
@@ -3552,9 +3566,15 @@ window.fecharLead = async (id) => {
      anúncio. Fica opcional para não travar quem ainda não acertou o preço. */
   const bruto = prompt('Honorário contratado, em reais. Deixe em branco se ainda não definiu.', '');
   if (bruto === null) return;
-  const limpo = String(bruto).replace(/[^\d,.-]/g,'').replace(/\./g,'').replace(',','.');
-  const honorario = limpo.trim() ? Number(limpo) : null;
+  const honorario = valorBR(bruto);
   if (honorario !== null && !Number.isFinite(honorario)) return alert('Não entendi o valor. Use só números, como 5000 ou 5.000,00.');
+  /* O contrato nem sempre é registrado no dia em que foi assinado. A data entra na conta do
+     mês e no tempo até fechar, então é perguntada, com hoje já preenchido. */
+  const diaTxt = prompt('Data do fechamento do contrato (dd/mm/aaaa).', br(hojeLocal()));
+  if (diaTxt === null) return;
+  const mDia = String(diaTxt).trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!mDia) return alert('Não entendi a data. Use dd/mm/aaaa, como 26/11/2026.');
+  const diaFech = `${mDia[3]}-${mDia[2].padStart(2,'0')}-${mDia[1].padStart(2,'0')}`;
   const esc1 = await escritorioId();
   const { data: cli, error: e1 } = await sb.from('cliente')
     .insert({ escritorio_id: esc1, nome: l.nome, telefone: l.telefone, whatsapp: l.telefone, origem_id: l.origem_id, origem2_id: l.origem2_id })
@@ -3573,8 +3593,8 @@ window.fecharLead = async (id) => {
   }).select('id').single();
   if (e2) return alert('Erro ao criar caso: ' + e2.message);
   await sb.from('lead').update({ etapa:'fechado', caso_id: caso.id,
-    desfecho:'contratou', desfecho_em: new Date().toISOString(),
-    consulta_em: l.consulta_em || LEADEV[id]?.inicio || new Date().toISOString(),
+    desfecho:'contratou', desfecho_em: diaParaTs(diaFech),
+    consulta_em: l.consulta_em || LEADEV[id]?.inicio || diaParaTs(diaFech),
     honorario, atualizado_em: new Date().toISOString() }).eq('id', id);
   /* A ficha do atendimento segue o lead: sem isso, o que foi colhido na primeira
      conversa ficaria órfão justamente quando o caso começa. */
@@ -5872,6 +5892,11 @@ async function telaCaso(id){
       <a class="lnk" href="#/financeiro">Financeiro</a>, e sai quando for devida: a entrada agora, a condicional
       quando o fato ocorrer, o êxito quando a posse ou o proveito chegar. O lançamento nasce amarrado a este caso.</p>
     <div id="honcard"></div></div>
+  <div class="card"><h2>Fechamento</h2>
+    <p class="nota">Data em que o contrato foi fechado e honorário contratado, como ficaram na Captação. É daqui
+      que saem os números de Resultados (contratos do mês, honorário por origem). Corrija aqui se o fechamento
+      foi registrado depois do dia ou com valor errado.</p>
+    <div id="fechcard"></div></div>
   <div class="card"><h2>Delegado a parceiro</h2>
     ${(dlg.data||[]).length ? `<table><thead><tr><th>Parceiro</th><th>O quê</th><th>Quando</th>
       <th>Situação</th><th>Honorário</th></tr></thead><tbody>
@@ -5980,6 +6005,7 @@ async function telaCaso(id){
   carregarClientes().catch(()=>{});
   pintarAssinaturas();
   pintarHonorario();
+  pintarFechamento();
   pintarDocsCaso();
   pintarLinha();
 }
@@ -10939,7 +10965,9 @@ async function pintarHonorario(){
     <div style="padding:0 18px 10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
       ${h.arquivo_path
         ? `<button class="btn" onclick="verContrato()">Ver o contrato</button>` : ''}
-      <span class="sub" style="margin:0">${esc(h.arquivo_nome || 'contrato')}${h.assinado_em ? ' · assinado em ' + br(h.assinado_em) : ''}</span>
+      <span class="sub" style="margin:0">${esc(h.arquivo_nome || 'contrato')} · assinado em</span>
+      <input type="date" value="${h.assinado_em ? String(h.assinado_em).slice(0, 10) : ''}" style="font-size:12px;width:140px"
+        title="a leitura tira a data do fecho do contrato; corrija se veio errada" onchange="honAssinado(this.value)">
       <button class="btn" onclick="tirarContrato()" title="remove o contrato e a leitura; lançamentos já feitos continuam no Financeiro">Trocar</button>
       <span class="sub" id="hon-st" style="margin:0"></span>
     </div>
@@ -10970,6 +10998,48 @@ window.honCampo = (i, campo, v) => {
   else if (campo === 'lancar') r.lancar = !!v;
   else r[campo] = v || null;
   honSalvar(); pintarHonorario();
+};
+window.honAssinado = async (v) => {
+  if (!CASOHON) return;
+  const st = document.getElementById('hon-st');
+  const { error } = await sb.from('honorario')
+    .update({ assinado_em: v || null, atualizado_em: new Date().toISOString() }).eq('id', CASOHON.id);
+  if (!error) CASOHON.assinado_em = v || null;
+  if (st) { st.style.color = error ? 'var(--crit)' : 'var(--i3)'; st.textContent = error ? 'erro ao guardar: ' + error.message : 'data guardada'; }
+};
+/* O fechamento mora no lead da Captação (desfecho_em e honorario). Depois que o lead
+   vira caso, não havia tela para corrigi-lo: um valor digitado errado ou um contrato
+   registrado dias depois ficavam para sempre nos Resultados. */
+let CASOLEAD = null;
+async function pintarFechamento(){
+  const alvo = document.getElementById('fechcard'); if (!alvo) return;
+  if (!await vejoFinanceiro()) return alvo.innerHTML =
+    '<div class="vazio">Só o titular e o administrativo veem o fechamento e o honorário contratado.</div>';
+  const { data } = await sb.from('lead').select('id,desfecho_em,honorario,etapa').eq('caso_id', CASO.id).limit(1);
+  CASOLEAD = (data || [])[0] || null;
+  if (!CASOLEAD) return alvo.innerHTML =
+    '<div class="vazio">Este caso não nasceu da Captação, então não há fechamento registrado para corrigir.</div>';
+  const v = CASOLEAD.honorario;
+  alvo.innerHTML = `<div style="padding:0 18px 18px;display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end">
+    <label class="sub" style="margin:0">Data do fechamento<br>
+      <input type="date" id="fech-dia" value="${CASOLEAD.desfecho_em ? String(CASOLEAD.desfecho_em).slice(0, 10) : ''}" style="font-size:12px;width:150px"></label>
+    <label class="sub" style="margin:0">Honorário contratado (R$)<br>
+      <input type="text" id="fech-val" inputmode="decimal" placeholder="ex.: 15.151,97"
+        value="${v != null ? Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : ''}" style="font-size:12px;width:150px"></label>
+    <button class="btn ok" onclick="salvarFechamento()">Salvar</button>
+    <span class="sub" id="fech-st" style="margin:0"></span></div>`;
+}
+window.salvarFechamento = async () => {
+  if (!CASOLEAD) return;
+  const st = document.getElementById('fech-st');
+  const diz = (t, cor) => { if (st) { st.style.color = cor || 'var(--i3)'; st.textContent = t; } };
+  const dia = document.getElementById('fech-dia').value;
+  const honorario = valorBR(document.getElementById('fech-val').value);
+  if (honorario !== null && !Number.isFinite(honorario)) return diz('não entendi o valor: use 5000 ou 5.000,00', 'var(--crit)');
+  const { error } = await sb.from('lead').update({
+    desfecho_em: diaParaTs(dia), honorario, atualizado_em: new Date().toISOString() }).eq('id', CASOLEAD.id);
+  if (error) return diz('erro ao guardar: ' + error.message, 'var(--crit)');
+  diz('guardado'); pintarFechamento();
 };
 async function honSalvar(){
   if (!CASOHON) return;
