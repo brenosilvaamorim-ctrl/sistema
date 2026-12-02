@@ -482,7 +482,8 @@ async function fatiarPdf(file, porBloco){
    Ninguém mais do escritório lê estas tabelas. O que atravessa a fronteira é só
    a distribuição — um lançamento de saída do escritório marcado com o seu nome. */
 let PESMES = new Date().toISOString().slice(0,7);
-let PESEDIT = null;   /* id do lançamento aberto para edição */
+let PESEDIT = null;
+let PAGANDO = null;   /* conta fixa com o "paguei" aberto */   /* id do lançamento aberto para edição */
 let PES = null;
 const mesBr = m => { const [a,b]=m.split('-'); return ['','janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'][+b] + ' de ' + a; };
 const mesMais = (m,n) => { const [a,b]=m.split('-').map(Number); const d=new Date(a, b-1+n, 1); return d.toISOString().slice(0,7); };
@@ -571,6 +572,10 @@ async function carregarPessoal(){
     .not('projeto_id','is',null).limit(5000);
   const { data: fp } = await sb.from('pessoal_fin_parcela').select('*').order('competencia');
   const { data: rg } = await sb.from('pessoal_regra').select('*').order('padrao');
+  /* O último pagamento de cada conta fixa: é o valor esperado da conta que muda todo mês. */
+  const { data: up } = await sb.from('pessoal_lancamento').select('recorrente_id,valor,data')
+    .not('recorrente_id', 'is', null).order('data', { ascending: false }).limit(500);
+  const ultimoPago = {}; (up || []).forEach(l => { if (!(l.recorrente_id in ultimoPago)) ultimoPago[l.recorrente_id] = Number(l.valor); });
   const { data: ex } = await sb.from('pessoal_extrato')
     .select('id,arquivo_nome,tipo,banco,conta,periodo_ini,periodo_fim,situacao,linhas,vencimento,total_fatura,paga_em')
     .order('criado_em', { ascending:false }).limit(12);
@@ -579,7 +584,7 @@ async function carregarPessoal(){
   (tp||[]).forEach(l => { projTot[l.projeto_id] = (projTot[l.projeto_id]||0) + Number(l.valor); });
   PES = { uid, fam: FAM.id, contas: ct.data||[], cats: cg.data||[], fins: fi.data||[], projs: pj.data||[],
           recs: rc.data||[], metas: mt.data||[], lancs: lc.data||[], distrib: ds.data||[],
-          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], __projTot: projTot };
+          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], ultimoPago, __projTot: projTot };
   return PES;
 }
 
@@ -612,16 +617,17 @@ function contasPessoal(){
     const c = catDe(l.categoria_id);
     if (c && c.grupo === 'fixa')     return 'fixa';
     if (c && c.grupo === 'variavel') return 'variavel';
-    if (l.origem === 'recorrente')   return 'fixa';
+    if (l.origem === 'recorrente' || l.recorrente_id) return 'fixa';
     return 'sem';
   };
   const soma = nome => saidas.filter(l=>balde(l)===nome).reduce((a,l)=>a+Number(l.valor),0);
 
-  /* Fixa do mês = o que já foi lançado + as recorrentes ativas ainda não lançadas.
-     Assim, editar o lançamento muda o total; e nada é contado duas vezes. */
+  /* Fixa do mês = o que já foi lançado + os boletos ativos ainda não pagos.
+     Assim, editar o lançamento muda o total; e nada é contado duas vezes. A assinatura no
+     cartão não entra como pendente: ela chega pela fatura (banco/80). */
   const fixasLancadas = soma('fixa');
-  const pendentes = recorrentesDoMes(mesRef).filter(r => !lancamentoDaRecorrente(r));
-  const fixas = fixasLancadas + pendentes.reduce((a,r)=>a+Number(r.valor),0);
+  const pendentes = recorrentesDoMes(mesRef).filter(r => r.forma !== 'cartao' && !lancamentoDaRecorrente(r));
+  const fixas = fixasLancadas + pendentes.reduce((a,r)=>a+valorEsperado(r),0);
 
   const variaveis = soma('variavel');
   const semCategoria = soma('sem');
@@ -638,9 +644,30 @@ function contasPessoal(){
 function recorrentesDoMes(mes){
   return PES.recs.filter(r => r.ativo !== false && r.inicio <= mes+'-28' && (!r.fim || r.fim >= mes+'-01'));
 }
-/* O lançamento gerado por uma recorrente neste mês, se existir. */
+/* O pagamento de uma conta fixa neste mês, se existir: pelo vínculo (banco/80); sem ele, pelo
+   texto, que era como os pagamentos antigos eram achados. */
 function lancamentoDaRecorrente(r){
-  return PES.lancs.find(l => l.origem === 'recorrente' && l.descricao === r.descricao);
+  return PES.lancs.find(l => l.recorrente_id === r.id)
+      || PES.lancs.find(l => !l.recorrente_id && l.origem === 'recorrente' && l.descricao === r.descricao);
+}
+/* Conta de valor variável (energia, água): espera-se o último valor pago. */
+function valorEsperado(r){
+  return r.valor_variavel && PES.ultimoPago?.[r.id] ? PES.ultimoPago[r.id] : Number(r.valor);
+}
+/* A assinatura no cartão apareceu na fatura deste mês? Procura entre as compras de fatura do mês
+   uma com palavra do nome em comum (o "PRIME" de "Amazoon Prime") ou, sem isso, o mesmo valor
+   (o iCloud vem escrito "APPLE.COM/BILL"). Só informa; não lança nem bloqueia nada. */
+function assinaturaNaFatura(r, usadas){
+  const palavras = parcChave(r.descricao).split(' ').filter(w => w.length >= 3);
+  const v = Number(r.valor);
+  const cands = PES.lancs.filter(l => l.extrato_id && l.tipo === 'saida' && !usadas.has(l.id));
+  const porNome = cands.find(l => { const k = ' ' + parcChave(l.descricao_original || l.descricao) + ' ' + parcChave(l.descricao) + ' ';
+    return palavras.some(w => k.includes(' ' + w + ' ')); });
+  /* Só pelo valor, exige o centavo: assinatura cobra sempre o mesmo, e 2% de folga confundia
+     o Spotify de R$ 23,90 com um Uber de R$ 23,50. */
+  const achou = porNome || cands.find(l => v > 0 && Math.abs(Number(l.valor) - v) < 0.01);
+  if (achou) usadas.add(achou.id);
+  return achou || null;
 }
 
 
@@ -972,8 +999,9 @@ window.importarExtrato = async () => {
     const estorno = ehFatura && l.tipo === 'entrada';
     return { dono_id: PES.uid, familia_id: PES.fam, data: l.data,
              tipo: estorno ? 'saida' : l.tipo, valor: estorno ? -Math.abs(l.valor) : l.valor,
-             descricao: EXTNOME[i] || l.descricao, descricao_original: l.descricao,
-             categoria_id: EXTCAT[i] !== undefined ? EXTCAT[i] : catId(l.categoria_sugerida),
+             descricao: EXTNOME[i] || EXT.boleto?.[i]?.descricao || l.descricao, descricao_original: l.descricao,
+             categoria_id: EXTCAT[i] !== undefined ? EXTCAT[i] : (catId(l.categoria_sugerida) || EXT.boleto?.[i]?.categoria_id || null),
+             ...(EXT.boleto?.[i] ? { recorrente_id: EXT.boleto[i].id } : {}),
              situacao: 'pago', origem: 'extrato', extrato_id: EXT.id || null,
              ...(comp ? { competencia: comp } : {}),
              hash_origem: digital(l.data, l.valor, l.descricao) };
@@ -1057,6 +1085,13 @@ async function telaExtrato(id, bruto, manterMarcas){
      Importar essas linhas conta a mesma despesa duas vezes. Aqui elas são
      reconhecidas pelo valor e avisadas — e ficam de fora do "marcar tudo". */
   const perto = (a,b) => b > 0 && Math.abs(a-b) / b < 0.02;
+  const boletoParecido = l => (PES.recs || []).find(r => r.ativo !== false && r.forma !== 'cartao'
+    && perto(Number(l.valor), valorEsperado(r))) || null;
+  /* Boletos já pagos nos meses deste arquivo (pelo vínculo do banco/80). */
+  const meses = [...new Set(linhas.map(l => String(l.data).slice(0,7)))].sort();
+  const pagosRec = new Set(meses.length ? ((await sb.from('pessoal_lancamento').select('recorrente_id,competencia')
+      .not('recorrente_id', 'is', null).gte('competencia', meses[0] + '-01').lte('competencia', meses[meses.length-1] + '-01')).data || [])
+      .map(x => x.recorrente_id + '|' + String(x.competencia).slice(0,7)) : []);
   const choque = linhas.map(l => {
     /* Na fatura, o crédito "pagamento recebido" é a fatura anterior sendo quitada: não é renda. */
     if (ehFatura && l.tipo === 'entrada' && ehPagamentoFatura(l.descricao))
@@ -1076,15 +1111,31 @@ async function telaExtrato(id, bruto, manterMarcas){
       if (v && perto(Number(l.valor), Number(v)))
         return { tipo:'financiamento', nome: f.nome, valor: Number(v) };
     }
-    for (const r of (PES.recs || [])) {
-      if (r.ativo === false) continue;
-      if (perto(Number(l.valor), Number(r.valor)))
-        return { tipo:'recorrente', nome: r.descricao, valor: Number(r.valor) };
-    }
+    /* Na fatura não há alarme de conta fixa: a assinatura no cartão é a própria cobrança, e
+       boleto não passa no cartão. No extrato do banco, só o boleto JÁ marcado como pago no
+       mês é duplicidade; o que ainda não foi pago é reconhecido abaixo como o pagamento dele. */
+    if (ehFatura) return null;
+    const r = boletoParecido(l);
+    if (r && pagosRec.has(r.id + '|' + mes))
+      return { tipo:'recorrente', nome: r.descricao, valor: Number(r.valor) };
     return null;
   });
+  /* Débito do banco que parece um boleto ainda não pago: importado, entra como o pagamento dele. */
+  const boleto = linhas.map((l, i) => {
+    if (ehFatura || l.tipo !== 'saida' || choque[i]) return null;
+    const r = boletoParecido(l);
+    return r && !pagosRec.has(r.id + '|' + String(l.data).slice(0,7)) ? r : null;
+  });
+  /* Na fatura, só um aviso de que a linha é uma das assinaturas cadastradas. */
+  const assinatura = linhas.map(l => {
+    if (!ehFatura || l.tipo !== 'saida') return null;
+    return recorrentesDoMes(String(l.data).slice(0,7)).filter(r => r.forma === 'cartao')
+      .find(r => { const pal = parcChave(r.descricao).split(' ').filter(w => w.length >= 3);
+        const k = ' ' + parcChave(l.descricao) + ' ';
+        return pal.some(w => k.includes(' ' + w + ' ')) && perto(Number(l.valor), Number(r.valor)); }) || null;
+  });
 
-  EXT = { id, linhas, bruto, jaLancado, choque };
+  EXT = { id, linhas, bruto, jaLancado, choque, boleto };
   const d = bruto.doc || {};
   const ent = linhas.filter(l=>l.tipo==='entrada').reduce((a,l)=>a+Number(l.valor),0);
   const sai = linhas.filter(l=>l.tipo==='saida').reduce((a,l)=>a+Number(l.valor),0);
@@ -1096,7 +1147,7 @@ async function telaExtrato(id, bruto, manterMarcas){
   const somaF = ehFatura ? somaFatura(linhas) : 0;
   const difF = ehFatura && Number(d.total_fatura) ? Math.round((Number(d.total_fatura) - somaF) * 100) / 100 : null;
   const textoChoque = c => c.tipo === 'financiamento' ? 'parcela do financiamento <b>'+esc(c.nome)+'</b>'
-    : c.tipo === 'recorrente' ? 'despesa recorrente <b>'+esc(c.nome)+'</b>'
+    : c.tipo === 'recorrente' ? 'o boleto <b>'+esc(c.nome)+'</b>, que já está marcado como pago neste mês'
     : c.tipo === 'fatura' ? 'pagamento da fatura <b>'+esc(c.nome)+'</b>, cujas compras entram pela própria fatura'
     : '<b>pagamento da fatura anterior</b> — é o mesmo dinheiro voltando, não renda';
 
@@ -1121,7 +1172,7 @@ async function telaExtrato(id, bruto, manterMarcas){
 
   ${nChoque?`<div class="aviso" style="border-color:var(--crit)">
     <b>${nChoque} linha(s) o painel já conta por outro caminho</b> — a parcela do financiamento vem da tabela
-    de parcelas, e as despesas recorrentes entram sozinhas todo mês. Elas ficam <b>fora</b> do "marcar tudo";
+    de parcelas, e o boleto fixo já marcado como pago no mês já está no Dinheiro. Elas ficam <b>fora</b> do "marcar tudo";
     se você marcar mesmo assim, a despesa vai contar em dobro.</div>`:''}
 
   ${ehFatura ? `<div class="aviso" style="border-color:var(--warn)">
@@ -1187,6 +1238,8 @@ async function telaExtrato(id, bruto, manterMarcas){
           : `<label style="display:inline-flex;gap:4px;align-items:center;margin-left:6px;cursor:pointer">
               <input type="checkbox" ${EXTSEMPRE.has(i)?'checked':''} onchange="sempreLinha(${i}, this.checked)">usar sempre</label>`}</span>
         ${l.parcela?`<span class="sub">parcela ${l.parcela}${l.total_parcelas?' de '+l.total_parcelas:''}</span>`:''}
+        ${boleto[i]?`<span class="sub" style="color:var(--ok)">● parece o boleto <b>${esc(boleto[i].descricao)}</b>: importado, entra como o pagamento dele neste mês</span>`:''}
+        ${assinatura[i]?`<span class="sub" style="color:var(--ok)">● assinatura <b>${esc(assinatura[i].descricao)}</b></span>`:''}
         ${jaLancado[i]?'<span class="sub" style="color:var(--warn)">▲ já existe um lançamento igual neste dia e valor</span>':''}
         ${choque[i]?`<span class="sub" style="color:var(--crit)">▲ ${choque[i].tipo==='pagamento'
             ? textoChoque(choque[i]) + '. Fica de fora da importação.'
@@ -1638,41 +1691,83 @@ async function telaPessoal(){
   </div></div>
   </div>
 
-  <div class="card"><h2>Despesas fixas do mês</h2>
-  <p class="meta">O que se repete todo mês, com dia de vencimento. Marcando como pago, entra no extrato.</p>
+  <div class="card"><h2>Contas fixas do mês</h2>
+  <p class="meta">Por fora do cartão ficam só os boletos (plano de saúde, energia, internet): marque "paguei"
+    quando pagar, com o valor da conta. As assinaturas que vêm no cartão não são pagas aqui; a lista
+    delas só mostra se apareceram na fatura do mês.</p>
   ${(()=>{
     const ativas = recorrentesDoMes(PESMES);
+    const boletos = ativas.filter(r => r.forma !== 'cartao');
+    const assin = ativas.filter(r => r.forma === 'cartao');
     /* Fixas lançadas que não vieram de recorrente nenhuma — categoria de grupo "fixa"
        lançada à mão. Sem isto, editar uma despesa e marcá-la como fixa não mudava nada aqui. */
-    const avulsas = PES.lancs.filter(l => l.tipo==='saida' && !l.projeto_id && !l.meta_id
+    const avulsas = PES.lancs.filter(l => l.tipo==='saida' && !l.projeto_id && !l.meta_id && !l.extrato_id
       && catDe(l.categoria_id)?.grupo === 'fixa'
       && !ativas.some(r => lancamentoDaRecorrente(r)?.id === l.id));
-    if (!ativas.length && !avulsas.length) return '<div class="vazio">Nenhuma despesa fixa neste mês.</div>';
-    const linhaLanc = (l, dia, rid) => `<tr><td>${dia}</td><td>${esc(l.descricao||'—')}</td>
-      <td class="sub">${esc(catDe(l.categoria_id)?.nome || '—')}</td>
-      <td>${rs(l.valor)}</td>
-      <td><span class="pill good">lançado</span>
-        <button class="btn" onclick="editarLancamentoPessoal('${l.id}')">editar</button>
-        ${rid?`<button class="btn" onclick="tirarRecorrente('${rid}')">tirar a fixa</button>`:''}</td></tr>`;
-    return `<table><thead><tr><th>Dia</th><th>Descrição</th><th>Categoria</th><th>Valor</th><th></th></tr></thead><tbody>
-    ${ativas.map(r=>{
+    const hoje = hojeLocal(), mesHoje = hoje.slice(0,7);
+    const vence = r => `${PESMES}-${String(Math.min(28, r.dia)).padStart(2,'0')}`;
+    const situ = r => {
+      if (PESMES !== mesHoje) return PESMES < mesHoje ? '<span class="pill ser" style="background:var(--crit);color:#fff">não registrado</span>' : '<span class="pill cin">a vencer</span>';
+      const d = Math.round((new Date(vence(r)+'T12:00:00') - new Date(hoje+'T12:00:00')) / 864e5);
+      return d < 0 ? `<span class="pill ser" style="background:var(--crit);color:#fff">venceu há ${-d} dia(s)</span>`
+        : d === 0 ? '<span class="pill ser">vence hoje</span>' : `<span class="pill ${d<=5?'ser':'cin'}">vence em ${d} dia(s)</span>`;
+    };
+    const ajuste = r => `<select title="como esta conta é paga" style="font-size:12px;padding:2px 4px"
+        onchange="mudarFormaRecorrente('${r.id}', this.value)">
+        <option value="boleto"${r.forma!=='cartao'?' selected':''}>por fora</option>
+        <option value="cartao"${r.forma==='cartao'?' selected':''}>no cartão</option></select>
+      ${r.forma!=='cartao' ? `<label class="sub" style="display:inline-flex;gap:4px;align-items:center;margin:0 0 0 6px;cursor:pointer" title="energia, água: o valor muda todo mês">
+        <input type="checkbox" ${r.valor_variavel?'checked':''} onchange="mudarVariavelRecorrente('${r.id}', this.checked)">varia</label>` : ''}`;
+    const linhaBoleto = r => {
       const l = lancamentoDaRecorrente(r);
-      if (l) return linhaLanc(l, r.dia, r.id);
-      return `<tr><td>${r.dia}</td><td>${esc(r.descricao)}</td>
-      <td class="sub">${esc(catDe(r.categoria_id)?.nome||'—')}</td>
-      <td>${rs(r.valor)}</td>
-      <td><button class="btn" onclick="pagarRecorrente('${r.id}')">registrar pago</button>
-        <button class="btn" onclick="tirarRecorrente('${r.id}')">tirar</button></td></tr>`;
-    }).join('')}
-    ${avulsas.map(l => linhaLanc(l, br(l.data).slice(0,2), null)).join('')}
-    <tr><td></td><td><b>Total</b></td><td></td><td><b>${rs(c.fixas)}</b></td><td></td></tr>
-    </tbody></table>`;
+      if (l) return `<tr><td>${r.dia}</td><td><b>${esc(r.descricao)}</b><span class="sub">${ajuste(r)}</span></td>
+        <td>${rs(l.valor)}${Math.abs(Number(l.valor) - valorEsperado(r)) >= 0.01 && !r.valor_variavel ? `<span class="sub">esperado ${rs(r.valor)}</span>` : ''}</td>
+        <td><span class="pill good">pago em ${br(l.data)}</span></td>
+        <td style="white-space:nowrap"><button class="btn" onclick="editarLancamentoPessoal('${l.id}')">editar</button>
+          <button class="btn" onclick="desfazerPagamento('${l.id}')">desfazer</button></td></tr>`;
+      if (PAGANDO === r.id) return `<tr style="background:var(--s1)"><td>${r.dia}</td><td><b>${esc(r.descricao)}</b></td>
+        <td colspan="3"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+          <label style="display:flex;flex-direction:column;gap:3px"><span class="sub" style="margin:0">valor pago</span>
+            <input id="pg-valor" type="number" step="0.01" value="${valorEsperado(r).toFixed(2)}" style="width:120px"></label>
+          <label style="display:flex;flex-direction:column;gap:3px"><span class="sub" style="margin:0">pago em</span>
+            <input id="pg-data" type="date" value="${PESMES === mesHoje ? hoje : vence(r)}"></label>
+          <button class="btn ok" onclick="confirmarPagamento('${r.id}')">Guardar</button>
+          <button class="btn" onclick="PAGANDO=null;telaPessoal()">cancelar</button></div></td></tr>`;
+      return `<tr><td>${r.dia}</td><td><b>${esc(r.descricao)}</b><span class="sub">${ajuste(r)}</span></td>
+        <td>${r.valor_variavel ? (PES.ultimoPago?.[r.id] ? `≈ ${rs(valorEsperado(r))}<span class="sub">último pago</span>` : `≈ ${rs(r.valor)}`) : rs(r.valor)}</td>
+        <td>${situ(r)}</td>
+        <td style="white-space:nowrap"><button class="btn ok" onclick="PAGANDO='${r.id}';telaPessoal()">paguei</button>
+          <button class="btn" onclick="tirarRecorrente('${r.id}')">tirar</button></td></tr>`;
+    };
+    const usadas = new Set();
+    const linhaAssin = r => { const l = assinaturaNaFatura(r, usadas);
+      return `<tr><td>${r.dia}</td><td><b>${esc(r.descricao)}</b><span class="sub">${ajuste(r)}</span></td><td>${rs(r.valor)}</td>
+        <td>${l ? `<span class="pill good">veio na fatura</span><span class="sub">${esc(l.descricao)} · ${rs(l.valor)}</span>`
+          : '<span class="pill cin">não apareceu</span>'}</td>
+        <td><button class="btn" onclick="tirarRecorrente('${r.id}')">tirar</button></td></tr>`; };
+    const pagos = boletos.filter(r => lancamentoDaRecorrente(r));
+    const faltam = boletos.filter(r => !lancamentoDaRecorrente(r));
+    return `${boletos.length || avulsas.length ? `<h3 style="margin:6px 18px 4px;font-size:14px">Por fora do cartão
+        <span class="sub" style="display:inline;margin-left:6px">${pagos.length} de ${boletos.length} pago(s)${faltam.length ? ' · falta ' + rs(faltam.reduce((a,r)=>a+valorEsperado(r),0)) : ''}</span></h3>
+      <table><thead><tr><th style="width:44px">Dia</th><th>Conta</th><th>Valor</th><th>Situação</th><th></th></tr></thead><tbody>
+      ${boletos.map(linhaBoleto).join('')}
+      ${avulsas.map(l => `<tr><td>${br(l.data).slice(0,2)}</td><td><b>${esc(l.descricao||'—')}</b><span class="sub">lançada à mão</span></td>
+        <td>${rs(l.valor)}</td><td><span class="pill good">lançado</span></td>
+        <td><button class="btn" onclick="editarLancamentoPessoal('${l.id}')">editar</button></td></tr>`).join('')}
+      <tr><td></td><td><b>Total das fixas por fora</b></td><td><b>${rs(c.fixas)}</b></td><td colspan="2"></td></tr>
+      </tbody></table>` : '<div class="vazio">Nenhuma conta fixa por fora do cartão.</div>'}
+    ${assin.length ? `<h3 style="margin:14px 18px 4px;font-size:14px">Assinaturas no cartão
+        <span class="sub" style="display:inline;margin-left:6px">${rs(assin.reduce((a,r)=>a+Number(r.valor),0))} por mês, já dentro da fatura</span></h3>
+      <table><thead><tr><th style="width:44px">Dia</th><th>Assinatura</th><th>Valor</th><th>Na fatura de ${mesBr(PESMES).split(' de ')[0]}</th><th></th></tr></thead><tbody>
+      ${assin.map(linhaAssin).join('')}</tbody></table>` : ''}`;
   })()}
   <div style="padding:10px 18px;border-top:1px solid var(--ln);display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
-    <input id="rc-desc" placeholder="ex.: Condomínio" style="min-width:170px">
-    <input id="rc-valor" type="number" step="0.01" placeholder="valor" style="width:120px">
+    <input id="rc-desc" placeholder="ex.: Energia" style="min-width:170px">
+    <input id="rc-valor" type="number" step="0.01" placeholder="valor (ou média)" style="width:140px">
     <input id="rc-dia" type="number" min="1" max="28" placeholder="dia" style="width:80px">
-    <select id="rc-cat">${PES.cats.filter(x=>x.tipo==='saida').map(x=>`<option value="${x.id}">${esc(x.nome)}</option>`).join('')}</select>
+    <select id="rc-forma"><option value="boleto">por fora do cartão</option><option value="cartao">vem no cartão</option></select>
+    <label class="sub" style="display:flex;gap:4px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="rc-var"> valor muda todo mês</label>
+    <select id="rc-cat"><option value="">— categoria —</option>${PES.cats.filter(x=>x.tipo==='saida').map(x=>`<option value="${x.id}">${esc(x.nome)}</option>`).join('')}</select>
     <button class="btn ok" onclick="novaRecorrente()">Guardar</button>
   </div></div>
 
@@ -1977,21 +2072,44 @@ window.novaRecorrente = async function(){
   if(!v('rc-desc') || !v('rc-valor')) return alert('Descrição e valor são obrigatórios.');
   const { error } = await sb.from('pessoal_recorrente').insert({
     dono_id: PES.uid, familia_id: PES.fam, descricao: v('rc-desc'), valor: Number(v('rc-valor')),
-    dia: Number(v('rc-dia')||10), categoria_id: v('rc-cat')||null });
+    dia: Number(v('rc-dia')||10), categoria_id: v('rc-cat')||null,
+    forma: v('rc-forma') || 'boleto', valor_variavel: document.getElementById('rc-var').checked });
   if(error) return alert(error.message);
+  telaPessoal();
+};
+window.mudarFormaRecorrente = async function(id, forma){
+  const { error } = await sb.from('pessoal_recorrente').update({ forma }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  telaPessoal();
+};
+window.mudarVariavelRecorrente = async function(id, on){
+  const { error } = await sb.from('pessoal_recorrente').update({ valor_variavel: on }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  telaPessoal();
+};
+/* O "paguei": vira lançamento ligado à conta, no mês que está na tela (a conta de dezembro
+   paga em 2 de janeiro continua sendo de dezembro). Na conta de valor variável, o valor
+   digitado também passa a ser o esperado do mês seguinte. */
+window.confirmarPagamento = async function(id){
+  const r = PES.recs.find(x => x.id === id); if (!r) return;
+  const valor = lerValor(document.getElementById('pg-valor').value);
+  const data = document.getElementById('pg-data').value;
+  if (!valor) return alert('Informe o valor pago.');
+  if (!data) return alert('Informe a data do pagamento.');
+  const { error } = await sb.from('pessoal_lancamento').insert({
+    dono_id: PES.uid, familia_id: PES.fam, tipo:'saida', valor, descricao: r.descricao,
+    categoria_id: r.categoria_id, data, competencia: PESMES + '-01', origem:'recorrente', recorrente_id: r.id });
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  PAGANDO = null; telaPessoal();
+};
+window.desfazerPagamento = async function(lancId){
+  if (!confirm('Desfazer este pagamento? O lançamento sai do mês e a conta volta a aparecer como não paga.')) return;
+  const { error } = await sb.from('pessoal_lancamento').delete().eq('id', lancId);
+  if (error) return alert('Não deu para desfazer: ' + error.message);
   telaPessoal();
 };
 window.tirarRecorrente = async function(id){
   await sb.from('pessoal_recorrente').update({ ativo:false }).eq('id', id); telaPessoal();
-};
-window.pagarRecorrente = async function(id){
-  const r = PES.recs.find(x=>x.id===id);
-  const dia = String(Math.min(28, r.dia)).padStart(2,'0');
-  const { error } = await sb.from('pessoal_lancamento').insert({
-    dono_id: PES.uid, familia_id: PES.fam, tipo:'saida', valor: r.valor, descricao: r.descricao,
-    categoria_id: r.categoria_id, data: `${PESMES}-${dia}`, origem:'recorrente' });
-  if(error) return alert(error.message);
-  telaPessoal();
 };
 window.novaCategoriaPessoal = async function(){
   const v = id => document.getElementById(id).value;
