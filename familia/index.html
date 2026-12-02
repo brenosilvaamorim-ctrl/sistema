@@ -575,6 +575,10 @@ async function carregarPessoal(){
   /* O último pagamento de cada conta fixa: é o valor esperado da conta que muda todo mês. */
   const { data: up } = await sb.from('pessoal_lancamento').select('recorrente_id,valor,data')
     .not('recorrente_id', 'is', null).order('data', { ascending: false }).limit(500);
+  /* Os três meses antes do da tela: é a média que serve de referência para o orçamento. */
+  const { data: hist } = await sb.from('pessoal_lancamento').select('competencia,categoria_id,valor')
+    .eq('tipo', 'saida').is('projeto_id', null).is('meta_id', null).is('financiamento_id', null)
+    .gte('competencia', mesMais(PESMES, -3) + '-01').lt('competencia', ini).limit(5000);
   const ultimoPago = {}; (up || []).forEach(l => { if (!(l.recorrente_id in ultimoPago)) ultimoPago[l.recorrente_id] = Number(l.valor); });
   const { data: ex } = await sb.from('pessoal_extrato')
     .select('id,arquivo_nome,tipo,banco,conta,periodo_ini,periodo_fim,situacao,linhas,vencimento,total_fatura,paga_em')
@@ -584,7 +588,7 @@ async function carregarPessoal(){
   (tp||[]).forEach(l => { projTot[l.projeto_id] = (projTot[l.projeto_id]||0) + Number(l.valor); });
   PES = { uid, fam: FAM.id, contas: ct.data||[], cats: cg.data||[], fins: fi.data||[], projs: pj.data||[],
           recs: rc.data||[], metas: mt.data||[], lancs: lc.data||[], distrib: ds.data||[],
-          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], ultimoPago, __projTot: projTot };
+          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], ultimoPago, hist: hist||[], __projTot: projTot };
   return PES;
 }
 
@@ -1488,9 +1492,7 @@ async function telaPessoal(){
   const c = contasPessoal();
   const compPct = pct(c.comprometido, c.distribuicao);
   const catDe = id => PES.cats.find(x=>x.id===id);
-  const gastoCat = id => PES.lancs.filter(l=>l.tipo==='saida'&&l.categoria_id===id).reduce((a,l)=>a+Number(l.valor),0);
   const gastoProj = id => PES.lancs.filter(l=>l.projeto_id===id).reduce((a,l)=>a+Number(l.valor),0);
-  const vars = PES.cats.filter(x=>x.grupo==='variavel' && x.tipo!=='entrada');
 
   app.innerHTML = menu('dinheiro') + `
   <main><h1>Dinheiro da casa</h1>
@@ -1771,15 +1773,34 @@ async function telaPessoal(){
     <button class="btn ok" onclick="novaRecorrente()">Guardar</button>
   </div></div>
 
-  <div class="card"><h2>Variáveis do mês</h2>
-  <p class="meta">Mercado, combustível, o que muda todo mês. O teto é um limite que você mesmo se dá —
-    o sistema não impede nada, só mostra quando passou.</p>
-  ${vars.length ? `<div class="bars">${vars.map(x=>{
-      const g = gastoCat(x.id), teto = Number(x.teto_mensal||0);
-      return `<div class="bar"><div class="rot">${esc(x.nome)}${teto?` · teto ${rs(teto)}`:''}</div>
-        <div class="trilho"><div class="barra" style="width:${teto?pct(g,teto):pct(g,Math.max(c.variaveis,1))}%;background:${teto&&g>teto?'var(--crit)':'var(--serie)'}"></div></div>
-        <div class="val">${rs(g)}</div></div>`;
-    }).join('')}</div>` : '<div class="vazio">Nenhuma categoria variável ainda.</div>'}
+  <div class="card"><h2>Orçamento do mês</h2>
+  ${(()=>{
+    const o = orcamentoDoMes();
+    const corDe = x => !x.teto ? 'var(--serie)' : x.prev > x.teto ? 'var(--crit)' : x.prev >= .8 * x.teto ? 'var(--warn)' : 'var(--good)';
+    const dica = x => !x.teto ? (x.media ? `<a class="lnk" style="cursor:pointer" onclick="mudarTeto('${x.id}', ${Math.ceil(x.media/10)*10})">usar a média como teto</a>` : '')
+      : x.prev > x.teto ? `${o.aberto ? 'deve passar' : 'passou'} ${rs(x.prev - x.teto)}`
+      : x.prev >= .8 * x.teto ? `perto: ${o.aberto ? 'devem sobrar' : 'sobram'} ${rs(x.teto - x.prev)}` : `${o.aberto ? 'devem sobrar' : 'sobram'} ${rs(x.teto - x.prev)}`;
+    const faltam = CATS_PADRAO.filter(n => !PES.cats.some(c => parcChave(c.nome) === parcChave(n)));
+    return `<p class="meta">${o.aberto
+        ? `<b>Mês aberto:</b> a fatura de ${mesBr(PESMES).split(' de ')[0]} ainda não foi lida. A coluna "previsão" usa o maior entre o que já entrou e a média dos três meses anteriores${o.mesesMedia ? ` (${o.mesesMedia} mês(es) com dados)` : ' — ainda não há meses anteriores com dados'}.`
+        : `<b>Mês fechado:</b> ${o.porFatura ? 'a fatura do mês já foi lida' : 'o mês já passou'}; a previsão é o próprio gasto.`}
+      O teto é um limite que vocês se dão — o sistema não impede nada, só mostra.</p>
+    ${o.linhas.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Categoria</th><th>Gasto</th><th>Previsão</th><th>Média 3 meses</th><th>Teto</th><th style="min-width:160px"></th></tr></thead><tbody>
+      ${o.linhas.map(x => `<tr>
+        <td><b>${esc(x.nome)}</b>${x.grupo === 'fixa' ? '<span class="sub">fixa</span>' : ''}</td>
+        <td style="white-space:nowrap">${rs(x.gasto)}</td>
+        <td style="white-space:nowrap">${o.aberto && x.prev > x.gasto ? `<span style="color:var(--i2)">≈ ${rs(x.prev)}</span>` : rs(x.prev)}</td>
+        <td style="white-space:nowrap">${x.media ? rs(x.media) : '—'}</td>
+        <td>${x.id ? `<input type="number" step="10" min="0" value="${x.teto || ''}" placeholder="sem teto" style="width:100px;font-size:12px"
+            onchange="mudarTeto('${x.id}', this.value)">` : ''}</td>
+        <td>${x.teto ? `<div style="height:6px;background:var(--ln);border-radius:3px"><div style="height:6px;border-radius:3px;background:${corDe(x)};width:${Math.min(100, Math.round(x.prev / x.teto * 100))}%"></div></div>` : ''}
+          <span class="sub" style="margin:3px 0 0">${x.id ? dica(x) : `${x.n} lançamento(s) sem categoria: escolha no extrato abaixo`}</span></td></tr>`).join('')}
+      <tr><td><b>Com teto</b></td><td><b>${rs(o.gastoComTeto)}</b></td><td><b>${rs(o.prevComTeto)}</b></td><td></td><td><b>${rs(o.somaTetos)}</b></td>
+        <td><span class="sub" style="margin:0">${o.somaTetos ? (o.prevComTeto > o.somaTetos ? `<span style="color:var(--crit)">acima em ${rs(o.prevComTeto - o.somaTetos)}</span>` : `cabem ${rs(o.somaTetos - o.prevComTeto)}`) : 'nenhum teto definido'}</span></td></tr>
+      </tbody></table></div>` : '<div class="vazio">Nenhum gasto neste mês nem nos três anteriores.</div>'}
+    ${faltam.length ? `<p class="nota">Para a fatura se repartir bem, convém ter as categorias de sempre. Faltam:
+      ${faltam.map(esc).join(', ')}. <a class="lnk" style="cursor:pointer" onclick="criarCategoriasPadrao()">criar estas ${faltam.length}</a></p>` : ''}`;
+  })()}
   <div style="padding:10px 18px;border-top:1px solid var(--ln);display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
     <input id="cat-nome" placeholder="ex.: Mercado" style="min-width:150px">
     <input id="cat-teto" type="number" step="0.01" placeholder="teto mensal (opcional)" style="width:180px">
@@ -2110,6 +2131,57 @@ window.desfazerPagamento = async function(lancId){
 };
 window.tirarRecorrente = async function(id){
   await sb.from('pessoal_recorrente').update({ ativo:false }).eq('id', id); telaPessoal();
+};
+/* ============================================================ ORÇAMENTO
+   Por categoria: o gasto do mês, a média dos três anteriores, o teto e a previsão.
+   Com a fatura mandando no mês, um "ritmo" pelos dias passados mente: o gasto fica em zero
+   até a fatura ser lida e salta de uma vez no dia em que entra. Por isso a previsão é outra:
+   mês FECHADO (a fatura dele já foi lida, ou ele já passou) → o próprio gasto; mês ABERTO →
+   o maior entre o que já entrou e a média, que é o que se espera ver quando a fatura chegar. */
+const CATS_PADRAO = ['Mercado','Comer fora','Farmácia','Combustível','Transporte','Casa','Saúde',
+                     'Lazer','Compras','Educação','Presentes','Outros'];
+function orcamentoDoMes(){
+  const mesHoje = hojeLocal().slice(0,7);
+  const porFatura = EXTRATOS.some(x => x.tipo === 'fatura' && x.situacao === 'importado' && mesDaFatura(x) === PESMES);
+  const aberto = !porFatura && PESMES >= mesHoje;
+  const conta = l => l.tipo === 'saida' && !l.projeto_id && !l.meta_id && !l.financiamento_id;
+  const gasto = {}, n = {};
+  PES.lancs.filter(conta).forEach(l => { const k = l.categoria_id || ''; gasto[k] = (gasto[k]||0) + Number(l.valor); n[k] = (n[k]||0) + 1; });
+  /* A média divide pelos meses que têm algum gasto lançado: o sistema começou em agosto, e um
+     mês vazio por falta de fatura lida não é um mês em que não se gastou. */
+  const mesesComDado = new Set(PES.hist.map(l => String(l.competencia).slice(0,7)));
+  const mesesMedia = mesesComDado.size;
+  const somaHist = {}; PES.hist.forEach(l => { const k = l.categoria_id || ''; somaHist[k] = (somaHist[k]||0) + Number(l.valor); });
+  const media = k => mesesMedia ? Math.round((somaHist[k]||0) / mesesMedia * 100) / 100 : 0;
+  const linhas = PES.cats.filter(c => c.tipo !== 'entrada')
+    .map(c => ({ id: c.id, nome: c.nome, grupo: c.grupo, gasto: gasto[c.id]||0, media: media(c.id), teto: Number(c.teto_mensal||0) }))
+    .filter(x => x.gasto || x.media || x.teto);
+  if (gasto[''] || media('')) linhas.push({ id: null, nome: 'Sem categoria', gasto: gasto['']||0, media: media(''), teto: 0, n: n['']||0 });
+  linhas.forEach(x => { x.prev = aberto ? Math.max(x.gasto, x.media) : x.gasto; });
+  linhas.sort((a, b) => (b.teto ? 1 : 0) - (a.teto ? 1 : 0) || b.prev - a.prev);
+  const comTeto = linhas.filter(x => x.teto);
+  return { aberto, porFatura, mesesMedia, linhas,
+    somaTetos: comTeto.reduce((a, x) => a + x.teto, 0),
+    gastoComTeto: comTeto.reduce((a, x) => a + x.gasto, 0),
+    prevComTeto: comTeto.reduce((a, x) => a + x.prev, 0) };
+}
+window.mudarTeto = async function(id, v){
+  const t = v === '' || v === null ? null : Number(v);
+  if (t !== null && !(t >= 0)) return alert('Teto inválido.');
+  const { error } = await sb.from('pessoal_categoria').update({ teto_mensal: t || null }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  telaPessoal();
+};
+/* Cria só as que faltam (comparando sem acento nem maiúscula), como variáveis de saída —
+   o mesmo que a tela Anotar gasto faz na primeira vez que cada uma é usada. */
+window.criarCategoriasPadrao = async function(){
+  const faltam = CATS_PADRAO.filter(n => !PES.cats.some(c => parcChave(c.nome) === parcChave(n)));
+  if (!faltam.length) return;
+  if (!confirm('Criar estas categorias?\n\n' + faltam.join(', '))) return;
+  const { error } = await sb.from('pessoal_categoria').insert(faltam.map(nome =>
+    ({ dono_id: PES.uid, familia_id: PES.fam, nome, tipo: 'saida', grupo: 'variavel' })));
+  if (error) return alert('Não deu para criar: ' + error.message);
+  telaPessoal();
 };
 window.novaCategoriaPessoal = async function(){
   const v = id => document.getElementById(id).value;
