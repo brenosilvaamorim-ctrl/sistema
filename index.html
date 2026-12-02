@@ -18440,7 +18440,7 @@ let CEN = null;
    até hoje. O escritório passou a registrar tudo em 12/2026 sem saber o saldo de antes: começa em zero. */
 const CEN_DESDE = '2026-12-01';
 const CEN_PADRAO = { caixa: 0, reserva: 10000, meses: 18, casos: 2, ticket: 3000, parcelas: 4, defasagem: 1,
-  imposto: 6, extras: 0, trafego: 0, trafego_inicio: 1, trafego_meses: 6, ads_baixo: 0, ads_medio: 1, ads_alto: 2 };
+  imposto: 6, extras: 0, retirada: 0, trafego: 0, trafego_inicio: 1, trafego_meses: 6, ads_baixo: 0, ads_medio: 1, ads_alto: 2 };
 /* O que muda de um cenário para outro: quantos casos novos entram (sobre a premissa),
    quanto do que está lançado de fato se recebe, quanto do que está atrasado se recupera
    e quantos clientes o anúncio traz (cada cenário lê o seu campo). */
@@ -18509,10 +18509,14 @@ function cenProjetar(c, p, trafego = Number(p.trafego) || 0, inicio = Number(p.t
     const fixa = i === 0 ? reg.sai : Math.max(reg.sai, D.baseFixa);
     const imp = reg.imp || entAnt * (Number(p.imposto) || 0) / 100;
     const ads = trafego > 0 && i >= tIni && i < tFim ? trafego : 0;
-    const sai = fixa + imp + (Number(p.extras) || 0) + ads + (i === 0 ? D.atrasoSai : 0);
+    const custo = fixa + imp + (Number(p.extras) || 0) + ads + (i === 0 ? D.atrasoSai : 0);
+    /* Retirada do sócio: a parte do que SOBRA no mês (entrou menos custou) que vai para a conta
+       pessoal. Só existe em mês de sobra: em mês de prejuízo ninguém retira, o caixa é que paga. */
+    const ret = Math.max(0, ent - custo) * Math.min(100, Math.max(0, Number(p.retirada) || 0)) / 100;
+    const sai = custo + ret;
     caixa += ent - sai; entAnt = ent;
     linhas.push({ m, ent: cenR2(ent), lancado: cenR2(reg.ent * c.recebe), novos: cenR2(novos), deAds: cenR2(deAds),
-      fixa: cenR2(fixa), imp: cenR2(imp), ads, sai: cenR2(sai), caixa: cenR2(caixa) });
+      fixa: cenR2(fixa), imp: cenR2(imp), ads, ret: cenR2(ret), sai: cenR2(sai), caixa: cenR2(caixa) });
   }
   const fundo = linhas.reduce((a, b) => (b.caixa < a.caixa ? b : a), linhas[0]);
   const furo = linhas.find(l => l.caixa < (Number(p.reserva) || 0));
@@ -18599,7 +18603,8 @@ async function telaCenarios(){
       <label class="nfc"><span class="sub">Registro desde</span><input type="date" id="cen-desde" value="${p.caixa_desde}" oninput="cenMudar()"></label>
       ${campo('caixa', 'Caixa nessa data (R$)', '0.01', 'zero se não sabia; dali em diante o sistema soma e subtrai sozinho')}
       ${campo('reserva', 'Reserva que não fura (R$)', '0.01', 'abaixo disso o mês aparece em vermelho')}
-      ${campo('extras', 'Outras despesas/mês (R$)', '0.01', 'o que não está lançado: pró-labore, retirada, contratação')}
+      ${campo('extras', 'Outras despesas/mês (R$)', '0.01', 'o que não está lançado: contratação, aluguel novo')}
+      ${campo('retirada', 'Retirada (% da sobra do mês)', '1', 'quanto do que sobra no mês vai para a conta pessoal; 100 = tira tudo o que sobra')}
       ${campo('imposto', 'Simples sobre o recebido (%)', '0.1')}
       ${campo('meses', 'Meses à frente', '1')}
     </div>
@@ -18692,7 +18697,7 @@ function cenPintar(){
 
   <div class="duas">
     <div class="card"><h2>Entradas e saídas · realista</h2>
-      <p class="nota">Entradas = o lançado (95%) + casos novos + clientes do anúncio. Saídas = fixas, imposto, extras e anúncio.</p>
+      <p class="nota">Entradas = o lançado (95%) + casos novos + clientes do anúncio. Saídas = fixas, imposto, extras, anúncio e retirada.</p>
       ${cenLeg([['var(--good)', 'Entradas'], ['var(--crit)', 'Saídas']])}
       <div style="padding:4px 18px 14px">${cenGrafBarras(rots, real.linhas.map(l => l.ent), real.linhas.map(l => l.sai), 'var(--good)', 'var(--crit)', 'Entradas', 'Saídas')}</div></div>
     <div class="card"><h2>Últimos 12 meses</h2>
@@ -18702,9 +18707,9 @@ function cenPintar(){
   </div>
 
   <div class="card"><h2>Mês a mês · realista</h2>
-    <div style="overflow-x:auto"><table><thead><tr><th>Mês</th><th>Já lançado</th><th>Casos novos</th><th>Do anúncio</th><th>Fixas</th><th>Imposto</th><th>Anúncio</th><th>Saldo do mês</th><th>Caixa</th></tr></thead><tbody>
+    <div style="overflow-x:auto"><table><thead><tr><th>Mês</th><th>Já lançado</th><th>Casos novos</th><th>Do anúncio</th><th>Fixas</th><th>Imposto</th><th>Anúncio</th><th>Retirada</th><th>Saldo do mês</th><th>Caixa</th></tr></thead><tbody>
       ${real.linhas.map(l => `<tr><td>${cenRot(l.m)}</td><td>${rs(l.lancado)}</td><td>${rs(l.novos)}</td><td>${rs(l.deAds)}</td><td>${rs(l.fixa)}</td><td>${rs(l.imp)}</td>
-        <td>${rs(l.ads)}</td><td style="${l.ent - l.sai < 0 ? 'color:var(--crit)' : ''}">${rs(cenR2(l.ent - l.sai))}</td>
+        <td>${rs(l.ads)}</td><td>${rs(l.ret)}</td><td style="${l.ent - l.sai < 0 ? 'color:var(--crit)' : ''}">${rs(cenR2(l.ent - l.sai))}</td>
         <td style="${l.caixa < res ? 'color:var(--crit);font-weight:600' : ''}">${rs(l.caixa)}</td></tr>`).join('')}
     </tbody></table></div>
     <p class="nota">Despesa fixa depois do último mês lançado: ${rs(D.baseFixa)} por mês (a mediana dos próximos seis).
