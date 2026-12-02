@@ -18436,6 +18436,9 @@ window.salvarInvestir = async function(){
    - Caso novo: paga o honorário médio em N parcelas, começando depois da defasagem.
    As premissas ficam em preferencia (chave 'cenarios'), não no navegador. */
 let CEN = null;
+/* caixa = o que havia na data em que o registro começou + tudo o que entrou e saiu, com baixa, de lá
+   até hoje. O escritório passou a registrar tudo em 12/2026 sem saber o saldo de antes: começa em zero. */
+const CEN_DESDE = '2026-12-01';
 const CEN_PADRAO = { caixa: 0, reserva: 10000, meses: 18, casos: 2, ticket: 3000, parcelas: 4, defasagem: 1,
   imposto: 6, extras: 0, trafego: 0, trafego_inicio: 1, trafego_meses: 6, ads_baixo: 0, ads_medio: 1, ads_alto: 2 };
 /* O que muda de um cenário para outro: quantos casos novos entram (sobre a premissa),
@@ -18495,7 +18498,7 @@ function cenProjetar(c, p, trafego = Number(p.trafego) || 0, inicio = Number(p.t
   const casos = (Number(p.casos) || 0) * c.casos, ticket = Number(p.ticket) || 0;
   const parc = Math.max(1, Math.round(p.parcelas) || 1), def = Math.max(0, Math.round(p.defasagem) || 0);
   const adsCasos = Number(p[c.ads]) || 0, tIni = Math.max(1, Math.round(inicio)) - 1, tFim = tIni + Math.max(1, Math.round(p.trafego_meses) || 1);
-  const linhas = []; let caixa = Number(p.caixa) || 0, entAnt = 0;
+  const linhas = []; let caixa = (Number(p.caixa) || 0) + (CEN.saldo || 0), entAnt = 0;
   for (let i = 0; i < N; i++) {
     const m = cenMesMais(D.mes0, i), reg = D.porMes[m] || { ent: 0, sai: 0, imp: 0 };
     let novos = 0, deAds = 0;
@@ -18570,15 +18573,15 @@ async function telaCenarios(){
   ]);
   if (lc.error) return erro(lc.error.message);
   const L = (lc.data || []).filter(l => !/cancel/.test(l.situacao || ''));
-  CEN = { dados: cenDados(L), p: null };
+  CEN = { dados: cenDados(L), p: null, L, saldo: 0 };
   const D = CEN.dados, inv = pi.data;
   // premissas: as guardadas; senão as da antiga tela Investir; senão o que o histórico sugere
   CEN.p = Object.assign({}, CEN_PADRAO,
     { casos: D.sugCasos || CEN_PADRAO.casos, ticket: D.sugTicket || CEN_PADRAO.ticket },
-    inv ? { caixa: Number(inv.caixa_atual) || 0, reserva: Number(inv.reserva_minima) || CEN_PADRAO.reserva,
+    inv ? { reserva: Number(inv.reserva_minima) || CEN_PADRAO.reserva,
       trafego: Number(inv.investimento_mes) || 0, trafego_meses: Number(inv.meses_teste) || 6 } : {},
     pf.data?.valor && typeof pf.data.valor === 'object' ? pf.data.valor : {});
-  const p = CEN.p;
+  const p = CEN.p; if (!p.caixa_desde) p.caixa_desde = CEN_DESDE;
   const campo = (k, rot, passo = '1', dica = '') => `<label class="nfc" title="${esc(dica)}"><span class="sub">${rot}</span>
     <input type="number" step="${passo}" id="cen-${k}" value="${p[k]}" oninput="cenMudar()" style="width:118px"></label>`;
   app.innerHTML = menu('cenarios') + `
@@ -18587,12 +18590,14 @@ async function telaCenarios(){
     Mexa nas premissas e veja na hora; "Guardar" deixa os números salvos para a próxima vez.</p>
 
   <div class="card"><h2>Premissas</h2>
-    <p class="nota">O sistema não sabe o saldo do banco: informe o caixa de hoje. O resto já vem do Financeiro.
+    <p class="nota">O caixa sai do próprio Financeiro: o que havia na data em que o registro começou, mais tudo o que entrou
+      e saiu com baixa desde então. Por isso vale dar baixa em tudo, inclusive nas despesas.
       Pelo histórico, entraram <b>${D.sugCasos.toLocaleString('pt-BR')}</b> cliente(s) novo(s) por mês nos últimos 12 meses,
       com <b>${rs(D.sugTicket)}</b> de honorário próprio por cliente.</p>
     <div style="padding:0 18px 8px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
       <span class="sub" style="width:100%;margin:0">O escritório hoje</span>
-      ${campo('caixa', 'Caixa hoje (R$)', '0.01')}
+      <label class="nfc"><span class="sub">Registro desde</span><input type="date" id="cen-desde" value="${p.caixa_desde}" oninput="cenMudar()"></label>
+      ${campo('caixa', 'Caixa nessa data (R$)', '0.01', 'zero se não sabia; dali em diante o sistema soma e subtrai sozinho')}
       ${campo('reserva', 'Reserva que não fura (R$)', '0.01', 'abaixo disso o mês aparece em vermelho')}
       ${campo('extras', 'Outras despesas/mês (R$)', '0.01', 'o que não está lançado: pró-labore, retirada, contratação')}
       ${campo('imposto', 'Simples sobre o recebido (%)', '0.1')}
@@ -18624,6 +18629,7 @@ async function telaCenarios(){
 }
 window.cenMudar = () => {
   for (const k of Object.keys(CEN_PADRAO)) { const e = document.getElementById('cen-' + k); if (e && e.value !== '' && isFinite(Number(e.value))) CEN.p[k] = Number(e.value); }
+  const d = document.getElementById('cen-desde')?.value; if (d) CEN.p.caixa_desde = d;
   cenPintar();
 };
 window.cenGuardar = async () => {
@@ -18637,6 +18643,10 @@ window.cenGuardar = async () => {
 function cenPintar(){
   const alvo = document.getElementById('cen-res'); if (!alvo || !CEN) return;
   const p = CEN.p, D = CEN.dados, res = Number(p.reserva) || 0, tr = Number(p.trafego) || 0;
+  // o que entrou menos o que saiu (repasses inclusive), com baixa, da data do registro até hoje
+  const desde = p.caixa_desde || CEN_DESDE, pagos = CEN.L.filter(l => l.situacao === 'pago' && l.pagamento && l.pagamento >= desde && l.pagamento <= D.H);
+  CEN.saldo = cenR2(pagos.reduce((t, l) => t + (l.tipo === 'entrada' ? 1 : -1) * Number(l.valor || 0), 0));
+  const caixaHoje = cenR2((Number(p.caixa) || 0) + CEN.saldo);
   const R = CEN_CEN.map(c => ({ c, r: cenProjetar(c, p) }));
   const semAds = cenProjetar(CEN_CEN[1], p, 0);
   const rots = R[0].r.linhas.map(l => cenRot(l.m));
@@ -18660,6 +18670,7 @@ function cenPintar(){
   const voltaAds = real.linhas.reduce((t, l) => t + l.deAds, 0);
   alvo.innerHTML = `
   <div class="kpis">
+    ${k(rs(caixaHoje), `caixa hoje pelo sistema (desde ${br(desde)})`, caixaHoje < res ? 'al' : '')}
     ${R.map(({ c, r }) => k(rs(r.fundo.caixa), `ponto mais baixo · ${c.nome.toLowerCase()} (${cenRot(r.fundo.m)})`, r.fundo.caixa < res ? 'al' : '')).join('')}
     ${k(rs(real.fim), `caixa em ${rots[rots.length - 1]} · realista`, real.fim < res ? 'al' : '')}
   </div>
