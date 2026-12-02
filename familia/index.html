@@ -1117,7 +1117,7 @@ async function telaExtrato(id, bruto, manterMarcas){
     if (ehFatura) return null;
     const r = boletoParecido(l);
     if (r && pagosRec.has(r.id + '|' + mes))
-      return { tipo:'recorrente', nome: r.descricao, valor: Number(r.valor) };
+      return { tipo:'recorrente', nome: r.descricao, valor: valorEsperado(r) };
     return null;
   });
   /* Débito do banco que parece um boleto ainda não pago: importado, entra como o pagamento dele. */
