@@ -330,7 +330,7 @@ function telaLogin(msg){
   };
 }
 
-const MENUCASA = [['anotar','Anotar gasto'],['dinheiro','Dinheiro'],['casa','A casa'],['familia','Quem somos']];
+const MENUCASA = [['anotar','Anotar gasto'],['dinheiro','Dinheiro'],['faturas','Faturas'],['casa','A casa'],['familia','Quem somos']];
 const ICS = {
   dia:'<path d="M3 9h18M7 3v4M17 3v4"/><rect x="3" y="5" width="18" height="16" rx="3"/>',
   pes:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .7 3.2 2.4 3.5 5.2"/>',
@@ -344,7 +344,7 @@ const ICS = {
 const icone = (k, cor) => `<span class="ic" style="--c:${cor}"><svg viewBox="0 0 24 24">${ICS[k]}</svg></span>`;
 /* Menu lateral (11/2026), como o do escritório. São só três telas, então sem grupos: cada uma
    com seu ícone. */
-const MENUCASA_IC = { anotar:['lap','var(--serie)'], dinheiro:['din','var(--good)'], casa:['casa','var(--warn)'], familia:['pes','var(--taref)'] };
+const MENUCASA_IC = { anotar:['lap','var(--serie)'], dinheiro:['din','var(--good)'], faturas:['esc','var(--serie)'], casa:['casa','var(--warn)'], familia:['pes','var(--taref)'] };
 window.addEventListener('hashchange', () => document.body.classList.remove('menu-aberto'));
 function menu(atual){
   document.body.classList.add('com-menu');
@@ -555,7 +555,9 @@ async function carregarPessoal(){
     sb.from('pessoal_projeto').select('*').order('situacao').order('nome'),
     sb.from('pessoal_recorrente').select('*').eq('ativo',true).order('dia'),
     sb.from('pessoal_meta').select('*').order('tipo').order('nome'),
-    sb.from('pessoal_lancamento').select('*').gte('data',ini).lt('data',fim).order('data',{ascending:false}),
+    /* O mês é a competência, não a data da compra: compra de cartão conta no mês do vencimento
+       da fatura (banco/79). */
+    sb.from('pessoal_lancamento').select('*').gte('competencia',ini).lt('competencia',fim).order('data',{ascending:false}),
     sb.from('lancamento').select('id,descricao,valor,vencimento,pagamento,situacao')
       .eq('distribuicao_para', uid).gte('vencimento', ini).lt('vencimento', fim),
   ]);
@@ -568,15 +570,16 @@ async function carregarPessoal(){
   const { data: tp } = await sb.from('pessoal_lancamento').select('projeto_id,valor')
     .not('projeto_id','is',null).limit(5000);
   const { data: fp } = await sb.from('pessoal_fin_parcela').select('*').order('competencia');
+  const { data: rg } = await sb.from('pessoal_regra').select('*').order('padrao');
   const { data: ex } = await sb.from('pessoal_extrato')
-    .select('id,arquivo_nome,tipo,banco,conta,periodo_ini,periodo_fim,situacao,linhas')
+    .select('id,arquivo_nome,tipo,banco,conta,periodo_ini,periodo_fim,situacao,linhas,vencimento,total_fatura,paga_em')
     .order('criado_em', { ascending:false }).limit(12);
   EXTRATOS = ex || [];
   const projTot = {};
   (tp||[]).forEach(l => { projTot[l.projeto_id] = (projTot[l.projeto_id]||0) + Number(l.valor); });
   PES = { uid, fam: FAM.id, contas: ct.data||[], cats: cg.data||[], fins: fi.data||[], projs: pj.data||[],
           recs: rc.data||[], metas: mt.data||[], lancs: lc.data||[], distrib: ds.data||[],
-          candidatos: cand||[], parcelasFin: fp||[], __projTot: projTot };
+          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], __projTot: projTot };
   return PES;
 }
 
@@ -650,7 +653,34 @@ function lancamentoDaRecorrente(r){
    assim que o financiamento da Caixa entrou certo, e é o único jeito de o
    sistema não passar a inventar número. */
 
-let EXT = null, EXTMARCA = new Set(), EXTCAT = {}, EXTRATOS = [];
+let EXT = null, EXTMARCA = new Set(), EXTCAT = {}, EXTNOME = {}, EXTSEMPRE = new Set(), EXTRATOS = [];
+
+/* ---- Nome de gente para compra de banco (banco/79).
+   A regra guarda um trecho da descrição do banco já reduzido (parcChave: minúsculas, sem
+   acento, sem o "3/10" da parcela) e casa por palavra inteira: "uber" pega "UBER *TRIP 0193"
+   mas não "SUBERBO". Se duas regras servem, vale a de trecho mais comprido, que é a mais
+   específica. */
+function regraPara(desc){
+  const k = ' ' + parcChave(desc) + ' ';
+  return (PES?.regras || []).filter(r => r.padrao && k.includes(' ' + r.padrao + ' '))
+    .sort((a, b) => b.padrao.length - a.padrao.length)[0] || null;
+}
+/* O apelido vale para todas as parcelas; o "(3/10)" volta no fim, para cada uma se distinguir. */
+function nomeComParcela(apelido, original, l){
+  const p = l && l.parcela ? { parcela: l.parcela, total_parcelas: l.total_parcelas } : extParcela(original);
+  return p.parcela && p.total_parcelas ? `${apelido} (${p.parcela}/${p.total_parcelas})` : apelido;
+}
+const semParcela = t => String(t || '').replace(/\s*\(\d{1,2}\/\d{1,2}\)\s*$/, '').trim();
+/* Na fatura, crédito é de dois tipos: o pagamento da fatura anterior (que não é dinheiro
+   novo, é o mesmo dinheiro voltando) e o estorno (que desconta uma compra). */
+const ehPagamentoFatura = d => /\b(pagamento|pagto|pgto|pag fat|pagamentos)\b/.test(parcChave(d));
+/* O mês em que uma fatura conta, como 'aaaa-mm-01'. */
+const compDaFatura = x => { const m = mesDaFatura(x); return m ? m + '-01' : null; };
+/* Soma das compras de uma fatura: saídas menos estornos, sem o pagamento da anterior. */
+function somaFatura(linhas){
+  return Math.round((linhas || []).reduce((a, l) => l.tipo === 'saida' ? a + Number(l.valor)
+    : ehPagamentoFatura(l.descricao) ? a : a - Number(l.valor), 0) * 100) / 100;
+}
 
 /* Impressão digital de um movimento: mesma data, mesmo valor, mesma descrição
    reduzida ao essencial. Serve para AVISAR que a linha já foi lançada — nunca
@@ -753,10 +783,11 @@ function lerCsv(txt, tipoDoc){
 }
 /* Sugere a categoria pelo que já foi lançado antes com a mesma descrição. */
 async function categoriasPeloHistorico(linhas){
-  const { data } = await sb.from('pessoal_lancamento').select('descricao,categoria_id').not('categoria_id', 'is', null).order('data', { ascending: false }).limit(3000);
+  const { data } = await sb.from('pessoal_lancamento').select('descricao,descricao_original,categoria_id').not('categoria_id', 'is', null).order('data', { ascending: false }).limit(3000);
   const nome = Object.fromEntries((PES?.cats || []).map(c => [c.id, c.nome]));
   const chave = d => String(d || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\d+\s*\/\s*\d+/g, '').replace(/[^a-z]/g, '').slice(0, 14);
-  const m = new Map(); for (const x of (data || [])) { const c = chave(x.descricao); if (c.length >= 4 && !m.has(c) && nome[x.categoria_id]) m.set(c, nome[x.categoria_id]); }
+  /* Pela descrição do banco, não pelo apelido: é ela que vem escrita na fatura nova. */
+  const m = new Map(); for (const x of (data || [])) { const c = chave(x.descricao_original || x.descricao); if (c.length >= 4 && !m.has(c) && nome[x.categoria_id]) m.set(c, nome[x.categoria_id]); }
   for (const l of linhas) if (!l.categoria_sugerida) l.categoria_sugerida = m.get(chave(l.descricao)) || '';
 }
 async function lerExtratoLocal(f, input, st){
@@ -877,6 +908,28 @@ window.verArquivoExtrato = async (caminho) => {
 
 window.marcarLinha = (i, el) => { if (el.checked) EXTMARCA.add(i); else EXTMARCA.delete(i); pintarResumoExt(); };
 window.catLinha    = (i, v) => { EXTCAT[i] = v || null; };
+window.nomeLinha   = (i, v) => { v = v.trim(); if (v) EXTNOME[i] = v; else delete EXTNOME[i]; };
+window.sempreLinha = (i, on) => { if (on) EXTSEMPRE.add(i); else EXTSEMPRE.delete(i); };
+/* Vencimento e total da fatura corrigidos na conferência: guardam no arquivo lido (se já foi
+   guardado) e redesenham, porque o mês das compras depende do vencimento. */
+window.vencimentoNaConferencia = async (v) => {
+  EXT.bruto.doc = { ...(EXT.bruto.doc || {}), vencimento: v || null };
+  if (EXT.id) await sb.from('pessoal_extrato').update({ vencimento: v || null }).eq('id', EXT.id);
+  telaExtrato(EXT.id, EXT.bruto, true);
+};
+window.totalNaConferencia = async (v) => {
+  const t = v === '' ? null : Number(v);
+  EXT.bruto.doc = { ...(EXT.bruto.doc || {}), total_fatura: t };
+  if (EXT.id) await sb.from('pessoal_extrato').update({ total_fatura: t }).eq('id', EXT.id);
+  telaExtrato(EXT.id, EXT.bruto, true);
+};
+/* Guarda (ou troca) a regra "quando vier X, chame de Y, categoria Z". */
+async function guardarRegra(padrao, apelido, categoria_id){
+  padrao = parcChave(padrao);
+  if (padrao.length < 3) return { error: { message: 'o trecho do banco precisa de pelo menos 3 letras' } };
+  return sb.from('pessoal_regra').upsert({ familia_id: PES.fam, dono_id: PES.uid, padrao,
+    apelido: semParcela(apelido) || null, categoria_id: categoria_id || null }, { onConflict: 'familia_id,padrao' });
+}
 window.marcarTodas = (quais) => {
   EXT.linhas.forEach((l, i) => {
     const limpa = !EXT.jaLancado[i] && !EXT.choque[i];
@@ -902,20 +955,41 @@ window.importarExtrato = async () => {
   const st = document.getElementById('ex-imp');
   st.style.color='var(--i3)'; st.textContent = 'lançando…';
   const catId = nome => (PES.cats.find(c=>c.nome===nome) || {}).id || null;
+  const doc = EXT.bruto.doc || {};
+  const ehFatura = doc.tipo === 'fatura';
+  /* Compra de fatura conta no mês do vencimento; o resto, o gatilho do banco põe no mês da data. */
+  const comp = ehFatura ? compDaFatura({ vencimento: doc.vencimento, periodo_fim: doc.periodo_fim, linhas: EXT.linhas }) : null;
+  let pulados = 0;
   const novos = [...EXTMARCA].map(i => {
     const l = EXT.linhas[i]; if (!l) return null;
-    return { dono_id: PES.uid, familia_id: PES.fam, data: l.data, tipo: l.tipo, valor: l.valor,
-             descricao: l.descricao,
+    /* O pagamento da fatura anterior nunca entra: não é renda nem despesa desta fatura. */
+    if (EXT.choque[i]?.tipo === 'pagamento') { pulados++; return null; }
+    /* Estorno na fatura desconta a compra: vira saída negativa, na mesma categoria. */
+    const estorno = ehFatura && l.tipo === 'entrada';
+    return { dono_id: PES.uid, familia_id: PES.fam, data: l.data,
+             tipo: estorno ? 'saida' : l.tipo, valor: estorno ? -Math.abs(l.valor) : l.valor,
+             descricao: EXTNOME[i] || l.descricao, descricao_original: l.descricao,
              categoria_id: EXTCAT[i] !== undefined ? EXTCAT[i] : catId(l.categoria_sugerida),
              situacao: 'pago', origem: 'extrato', extrato_id: EXT.id || null,
+             ...(comp ? { competencia: comp } : {}),
              hash_origem: digital(l.data, l.valor, l.descricao) };
   }).filter(Boolean);
+  if (!novos.length) { st.style.color='var(--crit)'; return st.textContent = 'só havia o pagamento da fatura anterior marcado; nada a lançar.'; }
   const { error } = await sb.from('pessoal_lancamento').insert(novos);
   if (error) { st.style.color='var(--crit)'; return st.textContent = 'erro: ' + error.message; }
   if (EXT.id) await sb.from('pessoal_extrato').update({ situacao:'importado' }).eq('id', EXT.id);
+  /* As linhas marcadas "usar sempre" viram regra para as próximas faturas. */
+  let regras = 0;
+  for (const i of EXTSEMPRE) {
+    const l = EXT.linhas[i]; if (!l || !EXTMARCA.has(i)) continue;
+    const cat = EXTCAT[i] !== undefined ? EXTCAT[i] : catId(l.categoria_sugerida);
+    if (!EXTNOME[i] && !cat) continue;
+    const r = await guardarRegra(l.descricao, EXTNOME[i] || '', cat);
+    if (!r.error) regras++;
+  }
   st.style.color='var(--ok)';
-  st.textContent = `${novos.length} lançamento(s) entraram. Abrindo o mês…`;
-  const primeiro = novos.map(n=>n.data).sort()[0];
+  st.textContent = `${novos.length} lançamento(s) entraram${pulados ? ` (${pulados} pagamento(s) da fatura anterior ficaram de fora)` : ''}${regras ? `, ${regras} regra(s) de nome guardadas` : ''}. Abrindo o mês…`;
+  const primeiro = comp || novos.map(n=>n.data).sort()[0];
   if (primeiro) PESMES = primeiro.slice(0,7);
   setTimeout(()=>{ location.hash = '#/dinheiro'; }, 900);
 };
@@ -954,8 +1028,15 @@ window.desfazerImportacao = async (id) => {
 
 async function telaExtrato(id, bruto, manterMarcas){
   if (!PES) await carregarPessoal();
-  if (!manterMarcas) { EXTMARCA = new Set(); EXTCAT = {}; }
+  if (!manterMarcas) { EXTMARCA = new Set(); EXTCAT = {}; EXTNOME = {}; EXTSEMPRE = new Set(); }
   const linhas = bruto.linhas || [];
+  const ehFatura = (bruto.doc || {}).tipo === 'fatura';
+  /* As regras de nome valem antes da sugestão pelo histórico: foram ditas por alguém. */
+  if (!manterMarcas) linhas.forEach((l, i) => {
+    const r = regraPara(l.descricao); if (!r) return;
+    if (r.apelido) EXTNOME[i] = nomeComParcela(r.apelido, l.descricao, l);
+    if (r.categoria_id) EXTCAT[i] = r.categoria_id;
+  });
 
   /* O que já está lançado no seu financeiro, para avisar antes de duplicar. */
   const datas = linhas.map(l=>l.data).sort();
@@ -973,7 +1054,17 @@ async function telaExtrato(id, bruto, manterMarcas){
      reconhecidas pelo valor e avisadas — e ficam de fora do "marcar tudo". */
   const perto = (a,b) => b > 0 && Math.abs(a-b) / b < 0.02;
   const choque = linhas.map(l => {
+    /* Na fatura, o crédito "pagamento recebido" é a fatura anterior sendo quitada: não é renda. */
+    if (ehFatura && l.tipo === 'entrada' && ehPagamentoFatura(l.descricao))
+      return { tipo:'pagamento', nome:'pagamento da fatura anterior', valor: Number(l.valor) };
     if (l.tipo !== 'saida') return null;
+    /* No extrato do banco, o débito do valor de uma fatura já lida é o pagamento dela:
+       as compras já entram pela fatura. */
+    if (!ehFatura) {
+      const fat = (EXTRATOS || []).find(x => x.tipo === 'fatura' && Number(x.total_fatura) > 0
+        && Math.abs(Number(x.total_fatura) - Number(l.valor)) < 0.01);
+      if (fat) return { tipo:'fatura', nome: fat.arquivo_nome || 'fatura', valor: Number(fat.total_fatura) };
+    }
     const mes = String(l.data).slice(0,7);
     for (const f of (PES.fins || [])) {
       const v = emObra(f, mes) ? jurosDeObra(f, mes)
@@ -995,8 +1086,15 @@ async function telaExtrato(id, bruto, manterMarcas){
   const sai = linhas.filter(l=>l.tipo==='saida').reduce((a,l)=>a+Number(l.valor),0);
   const dup = jaLancado.filter(Boolean).length;
   const nChoque = choque.filter(Boolean).length;
-  const ehFatura = d.tipo === 'fatura';
   const cats = PES.cats.filter(c=>c.ativo!==false);
+  /* O mês em que estas compras vão contar, e a conta de chegada contra o total do banco. */
+  const compF = ehFatura ? compDaFatura({ vencimento: d.vencimento, periodo_fim: d.periodo_fim, linhas }) : null;
+  const somaF = ehFatura ? somaFatura(linhas) : 0;
+  const difF = ehFatura && Number(d.total_fatura) ? Math.round((Number(d.total_fatura) - somaF) * 100) / 100 : null;
+  const textoChoque = c => c.tipo === 'financiamento' ? 'parcela do financiamento <b>'+esc(c.nome)+'</b>'
+    : c.tipo === 'recorrente' ? 'despesa recorrente <b>'+esc(c.nome)+'</b>'
+    : c.tipo === 'fatura' ? 'pagamento da fatura <b>'+esc(c.nome)+'</b>, cujas compras entram pela própria fatura'
+    : '<b>pagamento da fatura anterior</b> — é o mesmo dinheiro voltando, não renda';
 
   app.innerHTML = menu('dinheiro') + `
   <main>
@@ -1026,7 +1124,21 @@ async function telaExtrato(id, bruto, manterMarcas){
     <b>Isto é uma fatura de cartão.</b> As linhas abaixo são as compras. Quando a fatura for paga na
     conta corrente, o extrato do banco vai trazer <i>um</i> débito com o total
     ${d.total_fatura ? 'de <b>'+rs(d.total_fatura)+'</b> ' : ''}— é o mesmo dinheiro.
-    Lance as compras <b>ou</b> o pagamento da fatura, nunca os dois, senão a despesa conta em dobro.</div>` : ''}
+    Lance as compras <b>ou</b> o pagamento da fatura, nunca os dois, senão a despesa conta em dobro.</div>
+
+  <div class="card"><h2>Em que mês esta fatura conta</h2>
+    <div style="padding:0 18px 14px;display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">
+      <label style="display:flex;flex-direction:column;gap:3px"><span class="sub" style="margin:0">vencimento</span>
+        <input type="date" value="${d.vencimento||''}" onchange="vencimentoNaConferencia(this.value)"></label>
+      <label style="display:flex;flex-direction:column;gap:3px"><span class="sub" style="margin:0">total a pagar (do banco)</span>
+        <input type="number" step="0.01" value="${d.total_fatura ?? ''}" style="width:140px" onchange="totalNaConferencia(this.value)"></label>
+      <p style="margin:0;flex:1;min-width:240px">As compras contam em <b>${compF ? mesBr(compF.slice(0,7)) : '—'}</b>,
+        o mês em que a fatura é paga${d.vencimento ? '' : ' (sem vencimento escrito no arquivo, o sistema supõe dez dias depois da última compra; corrija ao lado)'}.
+        Compras menos estornos: <b>${rs(somaF)}</b>${difF === null ? '' : Math.abs(difF) < 0.01
+          ? ' — <span style="color:var(--ok)">bate com o total do banco ✓</span>'
+          : ` — <span style="color:var(--crit)">difere do total do banco em ${rs(difF)}</span>.
+             Pode ser saldo anterior, juros, IOF ou alguma linha que o leitor não leu.`}</p>
+    </div></div>` : ''}
 
   ${bruto.uso && bruto.uso.entrada ? `<div class="card">
     <div style="padding:12px 18px" class="sub">Esta leitura custou
@@ -1065,18 +1177,21 @@ async function telaExtrato(id, bruto, manterMarcas){
       <td style="text-align:center"><input type="checkbox" ${EXTMARCA.has(i)?'checked':''}
         onchange="marcarLinha(${i}, this)"></td>
       <td class="dt">${br(l.data)}</td>
-      <td>${esc(l.descricao)}
+      <td><input value="${esc(EXTNOME[i] || '')}" placeholder="${esc(l.descricao)}" title="nome para a família ler; vazio fica o do banco"
+          onchange="nomeLinha(${i}, this.value)" style="width:100%;font-size:13px">
+        <span class="sub">no banco: ${esc(l.descricao)}${regraPara(l.descricao) ? ' · <span style="color:var(--ok)">nome e categoria pela regra</span>'
+          : `<label style="display:inline-flex;gap:4px;align-items:center;margin-left:6px;cursor:pointer">
+              <input type="checkbox" ${EXTSEMPRE.has(i)?'checked':''} onchange="sempreLinha(${i}, this.checked)">usar sempre</label>`}</span>
         ${l.parcela?`<span class="sub">parcela ${l.parcela}${l.total_parcelas?' de '+l.total_parcelas:''}</span>`:''}
         ${jaLancado[i]?'<span class="sub" style="color:var(--warn)">▲ já existe um lançamento igual neste dia e valor</span>':''}
-        ${choque[i]?`<span class="sub" style="color:var(--crit)">▲ o painel já conta isto sozinho:
-          ${choque[i].tipo==='financiamento' ? 'parcela do financiamento <b>'+esc(choque[i].nome)+'</b>'
-            : 'despesa recorrente <b>'+esc(choque[i].nome)+'</b>'} (${rs(choque[i].valor)}).
-          Lançar aqui conta a mesma despesa duas vezes.</span>`:''}</td>
+        ${choque[i]?`<span class="sub" style="color:var(--crit)">▲ ${choque[i].tipo==='pagamento'
+            ? textoChoque(choque[i]) + '. Fica de fora da importação.'
+            : 'o painel já conta isto sozinho: ' + textoChoque(choque[i]) + ' (' + rs(choque[i].valor) + '). Lançar aqui conta a mesma despesa duas vezes.'}</span>`:''}</td>
       <td class="dt" style="text-align:right;white-space:nowrap">${rs(l.valor)}</td>
-      <td><span class="pill ${l.tipo==='entrada'?'good':'ser'}">${l.tipo==='entrada'?'crédito':'débito'}</span></td>
+      <td><span class="pill ${l.tipo==='entrada'?'good':'ser'}">${l.tipo==='entrada'?(ehFatura?(choque[i]?'pagamento':'estorno'):'crédito'):'débito'}</span></td>
       <td><select onchange="catLinha(${i}, this.value)" style="font-size:12px;width:100%">
         <option value="">— sem categoria —</option>
-        ${cats.map(c=>`<option value="${c.id}" ${c.nome===l.categoria_sugerida?'selected':''}>${esc(c.nome)}</option>`).join('')}
+        ${cats.map(c=>`<option value="${c.id}" ${(EXTCAT[i] !== undefined ? EXTCAT[i] === c.id : c.nome===l.categoria_sugerida)?'selected':''}>${esc(c.nome)}</option>`).join('')}
       </select></td></tr>`).join('')}
     </tbody></table></div>
   </main>` + rodape();
@@ -1194,6 +1309,123 @@ async function telaParcelas(){
   </main>` + rodape();
 }
 
+/* ============================================================ FATURAS
+   A fatura do cartão como unidade de controle (12/2026). Quem paga tudo no cartão não quer
+   saber em que dia comprou: quer saber quanto vem na fatura, em que mês ela sai da conta, se
+   o que o sistema leu bate com o total do banco e se já foi paga. Cada fatura conta no mês
+   do vencimento; trocar o vencimento aqui leva as compras dela junto. */
+async function telaFaturas(){
+  if (!PES) await carregarPessoal();
+  else { const { data: rg } = await sb.from('pessoal_regra').select('*').order('padrao'); PES.regras = rg || []; }
+  app.innerHTML = menu('faturas') + '<main><p class="meta">montando…</p></main>';
+  const { data: fats, error } = await sb.from('pessoal_extrato')
+    .select('id,arquivo_nome,banco,conta,periodo_ini,periodo_fim,vencimento,total_fatura,paga_em,situacao,linhas')
+    .eq('tipo', 'fatura').order('criado_em', { ascending: false }).limit(60);
+  if (error) return app.innerHTML = menu('faturas') + `<main><div class="aviso">Erro: ${esc(error.message)}</div></main>`;
+  const ids = (fats || []).map(f => f.id);
+  const { data: lc } = ids.length ? await sb.from('pessoal_lancamento').select('extrato_id,valor').in('extrato_id', ids) : { data: [] };
+  const lancado = {}; (lc || []).forEach(l => { lancado[l.extrato_id] = (lancado[l.extrato_id] || 0) + Number(l.valor); });
+  const hoje = hojeLocal();
+  const lista = (fats || []).map(f => ({ ...f, mes: mesDaFatura(f), soma: somaFatura(f.linhas),
+    lancado: Math.round((lancado[f.id] || 0) * 100) / 100, cartao: [f.banco, f.conta].filter(Boolean).join(' · ') || '—' }))
+    .sort((a, b) => String(b.mes).localeCompare(String(a.mes)) || a.cartao.localeCompare(b.cartao));
+  const situacao = f => {
+    if (f.paga_em) return `<span class="pill good">paga em ${br(f.paga_em)}</span>`;
+    if (!f.vencimento) return '<span class="pill cin">sem vencimento</span>';
+    const dias = Math.round((new Date(f.vencimento + 'T12:00:00') - new Date(hoje + 'T12:00:00')) / 864e5);
+    return dias < 0 ? `<span class="pill ser" style="background:var(--crit);color:#fff">venceu há ${-dias} dia(s)</span>`
+      : dias === 0 ? '<span class="pill ser">vence hoje</span>' : `<span class="pill cin">vence em ${dias} dia(s)</span>`;
+  };
+  const confere = f => !Number(f.total_fatura) ? '<span class="sub" style="margin:0">sem total para comparar</span>'
+    : Math.abs(Number(f.total_fatura) - f.soma) < 0.01 ? '<span style="color:var(--ok)">bate ✓</span>'
+    : `<span style="color:var(--crit)">difere ${rs(Number(f.total_fatura) - f.soma)}</span>`;
+  const mesAtual = hoje.slice(0, 7);
+  const doMes = lista.filter(f => f.mes === mesAtual);
+  const proximo = lista.filter(f => f.mes === mesMais(mesAtual, 1));
+  const totalDe = L => L.reduce((a, f) => a + (Number(f.total_fatura) || f.soma), 0);
+  const cats = Object.fromEntries(PES.cats.map(c => [c.id, c.nome]));
+
+  app.innerHTML = menu('faturas') + `
+  <main><h1>Faturas do cartão</h1>
+  <p class="meta">Cada fatura conta no mês em que é paga, não no mês das compras. Confira se a soma das
+    compras bate com o total do banco e marque quando pagar.</p>
+
+  <div class="kpis">
+    <div class="kpi"><div class="n">${rs(totalDe(doMes))}</div><div class="l">fatura(s) de ${mesBr(mesAtual).split(' de ')[0]}</div></div>
+    <div class="kpi ${doMes.some(f => !f.paga_em) ? 'al' : ''}"><div class="n">${doMes.filter(f => !f.paga_em).length}</div><div class="l">deste mês ainda não paga(s)</div></div>
+    <div class="kpi"><div class="n">${proximo.length ? rs(totalDe(proximo)) : '—'}</div><div class="l">já lida(s) para ${mesBr(mesMais(mesAtual, 1)).split(' de ')[0]}</div></div>
+    <div class="kpi"><div class="n">${PES.regras.length}</div><div class="l">nome(s) que o sistema já sabe</div></div>
+  </div>
+
+  <div class="card"><h2>Mandar fatura nova</h2>
+    <p class="nota">PDF, OFX ou CSV. O sistema lê, aplica os nomes que já sabe e mostra tudo para conferir antes de lançar.</p>
+    <div style="padding:0 18px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <input type="file" accept="application/pdf,image/*,.ofx,.qfx,.csv,.txt,text/csv" onchange="lerExtrato(this)">
+      <label class="sub" style="margin:0;display:flex;gap:6px;align-items:center">CSV é
+        <select id="ex-tipo"><option value="fatura">fatura do cartão</option><option value="extrato">extrato da conta</option></select></label>
+      <span class="sub" id="ex-st" style="margin:0"></span>
+    </div></div>
+
+  <div class="card"><h2>Todas as faturas lidas</h2>
+  ${lista.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Conta em</th><th>Cartão</th><th>Vencimento</th>
+    <th>Total do banco</th><th>Compras − estornos</th><th>Confere?</th><th>Lançado</th><th>Situação</th><th></th></tr></thead><tbody>
+    ${lista.map(f => `<tr>
+      <td><b>${f.mes ? mesCurto(f.mes) : '—'}</b></td>
+      <td>${esc(f.cartao)}<span class="sub">${esc(f.arquivo_nome || '')}</span></td>
+      <td><input type="date" value="${f.vencimento || ''}" onchange="mudarVencimentoFatura('${f.id}', this.value)" style="font-size:12px"></td>
+      <td><input type="number" step="0.01" value="${f.total_fatura ?? ''}" placeholder="—" style="width:110px;font-size:12px"
+        onchange="mudarTotalFatura('${f.id}', this.value)"></td>
+      <td style="white-space:nowrap">${rs(f.soma)}</td>
+      <td style="white-space:nowrap">${confere(f)}</td>
+      <td style="white-space:nowrap">${f.situacao === 'importado' ? rs(f.lancado) : '<span class="sub" style="margin:0;color:var(--warn)">falta conferir</span>'}</td>
+      <td>${situacao(f)}</td>
+      <td style="white-space:nowrap"><a class="lnk" href="#/extrato/${f.id}">abrir</a> ·
+        ${f.paga_em ? `<a class="lnk" style="cursor:pointer" onclick="marcarFaturaPaga('${f.id}', false)">desfazer pago</a>`
+                    : `<a class="lnk" style="cursor:pointer" onclick="marcarFaturaPaga('${f.id}', true)">paguei</a>`}</td></tr>`).join('')}
+    </tbody></table></div>` : '<div class="vazio">Nenhuma fatura lida ainda.</div>'}
+  <p class="nota">"Compras − estornos" é a soma das linhas lidas, sem o pagamento da fatura anterior. Se não bater
+    com o total do banco, a diferença costuma ser saldo anterior, juros, IOF ou linha que o leitor não leu.
+    Trocar o vencimento leva as compras daquela fatura para o novo mês.</p></div>
+
+  <div class="card"><h2>Nomes que o sistema já sabe</h2>
+  <p class="meta">Quando a descrição do banco tiver o trecho, a compra entra com o nome e a categoria daqui.
+    Para criar: na conferência da fatura, marque "usar sempre"; ou, no Dinheiro, edite um lançamento.</p>
+  ${PES.regras.length ? `<table><thead><tr><th>Trecho do banco</th><th>Nome</th><th>Categoria</th><th></th></tr></thead><tbody>
+    ${PES.regras.map(r => `<tr><td><code>${esc(r.padrao)}</code></td><td>${esc(r.apelido || '—')}</td>
+      <td>${esc(cats[r.categoria_id] || '—')}</td>
+      <td style="text-align:right"><a class="lnk" style="color:var(--crit);cursor:pointer" onclick="apagarRegra('${r.id}')">apagar</a></td></tr>`).join('')}
+    </tbody></table>` : '<div class="vazio">Nenhum nome guardado ainda.</div>'}
+  </div>
+  </main>` + rodape();
+}
+window.mudarVencimentoFatura = async (id, v) => {
+  const { error } = await sb.from('pessoal_extrato').update({ vencimento: v || null }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  const { data: f } = await sb.from('pessoal_extrato').select('vencimento,periodo_fim,linhas').eq('id', id).maybeSingle();
+  const comp = f && compDaFatura(f);
+  if (comp) {
+    const r = await sb.from('pessoal_lancamento').update({ competencia: comp }).eq('extrato_id', id);
+    if (r.error) alert('O vencimento foi guardado, mas as compras não mudaram de mês: ' + r.error.message);
+  }
+  telaFaturas();
+};
+window.mudarTotalFatura = async (id, v) => {
+  const { error } = await sb.from('pessoal_extrato').update({ total_fatura: v === '' ? null : Number(v) }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  telaFaturas();
+};
+window.marcarFaturaPaga = async (id, paga) => {
+  const { error } = await sb.from('pessoal_extrato').update({ paga_em: paga ? hojeLocal() : null }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  telaFaturas();
+};
+window.apagarRegra = async (id) => {
+  if (!confirm('Apagar esta regra? Os lançamentos que já entraram ficam como estão; só as próximas faturas deixam de usá-la.')) return;
+  const { error } = await sb.from('pessoal_regra').delete().eq('id', id);
+  if (error) return alert('Não deu para apagar: ' + error.message);
+  telaFaturas();
+};
+
 async function telaPessoal(){
   await carregarPessoal();
   const c = contasPessoal();
@@ -1221,6 +1453,16 @@ async function telaPessoal(){
     <div class="kpi"><div class="n">${rs(c.variaveis)}</div><div class="l">variáveis do mês</div></div>
     <div class="kpi ${c.sobra<0?'al':''}"><div class="n">${rs(c.sobra)}</div><div class="l">sobra</div></div>
   </div>
+
+  ${(() => { const fs = EXTRATOS.filter(x => x.tipo === 'fatura' && mesDaFatura(x) === PESMES);
+    return `<div class="card"><h2>Fatura do cartão em ${mesBr(PESMES).split(' de ')[0]}</h2><div style="padding:0 18px 16px">
+      ${fs.length ? fs.map(x => `<p style="margin:0 0 4px"><b>${rs(Number(x.total_fatura) || somaFatura(x.linhas))}</b>
+        · ${esc([x.banco, x.conta].filter(Boolean).join(' · ') || x.arquivo_nome || 'cartão')}
+        ${x.vencimento ? ' · vence ' + br(x.vencimento) : ''} ·
+        ${x.paga_em ? '<span style="color:var(--ok)">paga</span>' : '<span style="color:var(--warn)">a pagar</span>'}
+        ${x.situacao === 'importado' ? '' : ' · <span style="color:var(--warn)">falta conferir e lançar</span>'}</p>`).join('')
+        : '<p class="nota" style="margin:0">Nenhuma fatura lida que vença neste mês.</p>'}
+      <a href="#/faturas">Ver as faturas →</a></div></div>`; })()}
 
   <div class="card"><h2>Compras parceladas</h2><div id="parc-resumo" style="padding:0 18px 16px"><span class="sub">calculando…</span></div></div>
 
@@ -1493,14 +1735,27 @@ async function telaPessoal(){
           <select id="ed-proj"><option value="">— nenhum —</option>
             ${PES.projs.map(x=>`<option value="${x.id}"${x.id===l.projeto_id?' selected':''}>${esc(x.nome)}</option>`).join('')}
           </select></label>
+        <label style="display:flex;flex-direction:column;gap:3px;flex:1;min-width:180px"><span class="sub" style="margin:0">observação</span>
+          <input id="ed-obs" value="${esc(l.obs||'')}" placeholder="ex.: presente da Maria"></label>
         <button class="btn ok" onclick="salvarLancamentoPessoal('${l.id}')">Guardar</button>
         <button class="btn" onclick="cancelarEdicaoPessoal()">cancelar</button>
       </div>
+      ${l.descricao_original ? `<div style="margin-top:8px;padding:8px 10px;border:1px dashed var(--ln);border-radius:8px">
+        <span class="sub" style="margin:0">no banco: <b>${esc(l.descricao_original)}</b></span>
+        <label style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;cursor:pointer">
+          <input type="checkbox" id="ed-regra"> usar sempre este nome e esta categoria quando a descrição do banco tiver
+          <input id="ed-padrao" value="${esc(parcChave(l.descricao_original))}" style="min-width:200px;font-size:12px"
+            title="encurte para o trecho que identifica a loja, ex.: só 'uber'"></label>
+        <label style="display:flex;gap:6px;align-items:center;margin-top:4px;cursor:pointer">
+          <input type="checkbox" id="ed-retro"> e trocar também nos lançamentos que já estão no sistema</label>
+      </div>` : ''}
       <p class="sub" style="margin:6px 0 0">Trocar o tipo de saída para entrada muda o sinal no extrato e no resumo do mês.</p>
     </div>` : `
     <div style="padding:8px 18px;border-top:1px solid var(--ln);display:flex;gap:10px;justify-content:space-between;align-items:center">
       <div><b>${esc(l.descricao||'—')}</b><span class="sub">${br(l.data)}
-        ${l.projeto_id?' · projeto':''}${l.origem==='recorrente'?' · fixa':''}</span></div>
+        ${l.projeto_id?' · projeto':''}${l.origem==='recorrente'?' · fixa':''}${Number(l.valor)<0?' · estorno':''}
+        ${l.descricao_original && l.descricao_original !== l.descricao ? ' · no banco: ' + esc(l.descricao_original) : ''}
+        ${l.obs ? ' · <i>' + esc(l.obs) + '</i>' : ''}</span></div>
       <div style="display:flex;gap:10px;align-items:center">
         <select onchange="atribuirCategoriaPessoal('${l.id}', this.value)"
           title="categoria deste lançamento"
@@ -1509,7 +1764,7 @@ async function telaPessoal(){
           ${PES.cats.filter(x=>x.tipo===l.tipo||!x.tipo).map(x=>
             `<option value="${x.id}"${x.id===l.categoria_id?' selected':''}>${esc(x.nome)}</option>`).join('')}
         </select>
-        <span style="font-weight:600;color:${l.tipo==='entrada'?'var(--good)':'var(--ink)'}">${l.tipo==='entrada'?'+':'−'} ${rs(l.valor)}</span>
+        <span style="font-weight:600;color:${l.tipo==='entrada'||Number(l.valor)<0?'var(--good)':'var(--ink)'}">${(l.tipo==='entrada')===(Number(l.valor)>=0)?'+':'−'} ${rs(Math.abs(l.valor))}</span>
         <button class="btn" onclick="editarLancamentoPessoal('${l.id}')">editar</button>
         <button class="btn" onclick="tirarLancamentoPessoal('${l.id}')">tirar</button></div></div>`).join('')
     : (PES.distrib.length?'':'<div class="vazio">Nada lançado neste mês.</div>')}
@@ -1767,18 +2022,56 @@ window.salvarLancamentoPessoal = async function(id){
   const v = k => document.getElementById(k).value;
   const valor = Number(v('ed-valor'));
   if (!v('ed-data')) return alert('A data não pode ficar vazia.');
-  if (!(valor > 0))  return alert('O valor precisa ser maior que zero.');
-  const { error } = await sb.from('pessoal_lancamento').update({
+  /* Negativo só para estorno de fatura, que desconta a compra (banco/79). */
+  if (!valor || !isFinite(valor)) return alert('O valor não pode ficar zerado.');
+  const { data: salvo, error } = await sb.from('pessoal_lancamento').update({
     data: v('ed-data'), tipo: v('ed-tipo'), valor,
     descricao: v('ed-desc') || null,
+    obs: v('ed-obs').trim() || null,
     categoria_id: v('ed-cat') || null,
     projeto_id: v('ed-proj') || null
-  }).eq('id', id);
+  }).eq('id', id).select('competencia,descricao_original').maybeSingle();
   if (error) { alert('Não deu para guardar: ' + error.message); return; }
+  if (document.getElementById('ed-regra')?.checked) {
+    const padrao = parcChave(v('ed-padrao'));
+    /* Nome igual ao do banco não é apelido: a regra fica só com a categoria. */
+    const apelido = parcChave(v('ed-desc')) === parcChave(salvo?.descricao_original) ? '' : semParcela(v('ed-desc'));
+    const r = await guardarRegra(padrao, apelido, v('ed-cat') || null);
+    if (r.error) alert('O lançamento foi guardado, mas a regra não: ' + r.error.message);
+    else if (document.getElementById('ed-retro')?.checked) {
+      const n = await aplicarRegraNoPassado(parcChave(padrao), apelido, v('ed-cat') || null);
+      if (n.erro) alert('A regra foi guardada, mas não deu para trocar os antigos: ' + n.erro);
+      else alert(`Regra guardada. ${n.trocados} lançamento(s) antigo(s) trocado(s).`);
+    }
+  }
   PESEDIT = null;
-  PESMES = v('ed-data').slice(0,7);   /* se a data mudou de mês, vai junto */
+  /* Vai para o mês em que o lançamento conta (compra de fatura: o mês do vencimento). */
+  PESMES = (salvo?.competencia || v('ed-data')).slice(0,7);
   telaPessoal();
 };
+/* Troca nome e categoria de tudo o que já entrou com aquela descrição do banco. Só mexe em
+   lançamento vindo de arquivo (tem descricao_original); o digitado à mão fica como está. */
+async function aplicarRegraNoPassado(padrao, apelido, categoria_id){
+  const { data, error } = await sb.from('pessoal_lancamento').select('id,descricao_original,parcela')
+    .not('descricao_original', 'is', null).limit(10000);
+  if (error) return { erro: error.message };
+  const alvo = (data || []).filter(x => (' ' + parcChave(x.descricao_original) + ' ').includes(' ' + padrao + ' '));
+  /* Cada parcela guarda o seu "(3/10)", então o nome muda por grupo de nome igual. */
+  const grupos = new Map();
+  for (const x of alvo) {
+    const nome = apelido ? nomeComParcela(apelido, x.descricao_original) : null;
+    const k = nome || ''; if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(x.id);
+  }
+  for (const [nome, ids] of grupos) {
+    const mud = {}; if (nome) mud.descricao = nome; if (categoria_id) mud.categoria_id = categoria_id;
+    if (!Object.keys(mud).length) continue;
+    for (let i = 0; i < ids.length; i += 200) {
+      const { error: e } = await sb.from('pessoal_lancamento').update(mud).in('id', ids.slice(i, i + 200));
+      if (e) return { erro: e.message };
+    }
+  }
+  return { trocados: alvo.length };
+}
 window.atribuirCategoriaPessoal = async function(id, cat){
   const { error } = await sb.from('pessoal_lancamento')
     .update({ categoria_id: cat || null }).eq('id', id);
@@ -2513,7 +2806,10 @@ async function rota(){
   if (h.startsWith('#/ambiente/')) return telaAmbiente(h.slice('#/ambiente/'.length));
   if (h.startsWith('#/casa'))     return telaCasa();
   if (h.startsWith('#/familia'))  return telaFamiliaTela();
+  /* #/extrato/<id> abre a conferência daquele arquivo; antes caía no Dinheiro sem abrir nada. */
+  if (h.startsWith('#/extrato/') && h.length > '#/extrato/'.length) return abrirExtrato(h.slice('#/extrato/'.length));
   if (h.startsWith('#/extrato'))  return telaPessoal();
+  if (h.startsWith('#/faturas'))  return telaFaturas();
   if (h.startsWith('#/parcelas')) return telaParcelas();
   return telaPessoal();
 }
