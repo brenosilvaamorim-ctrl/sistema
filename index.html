@@ -509,7 +509,7 @@ let ESC_NOME = 'Breno S. Amorim Advocacia', ESC_LOGO = null, ESC_ID = null, ESC_
    depois o que se escreve, depois a conta do escritório, e só no fim o sistema.
    Quem já tinha mexido na ordem continua com a dele — a troca abaixo só alcança
    quem nunca personalizou. */
-const MENU_PADRAO = [['inicio','Início'],['prazos','Prazos e publicações'],['agenda','Agenda'],['mensageria','Mensagens'],['whatsapp','Conversas do WhatsApp'],['captacao','Captação'],['clientes','Clientes'],['parceiros','Parceiros'],['parceria','Parceria ↗'],['casos','Casos'],['processos','Processos'],['andamento','Andamento'],['prev','Previdenciário'],['banc','Bancário'],['minutas','Minutas'],['playbook','Playbook'],['documentos','Documentos'],['dicionario','Dicionário'],['aprender','Aprender'],['financeiro','Financeiro'],['notas','Notas fiscais'],['metricas','Métricas'],['jurimetria','Jurimetria'],['projetos','Ideias e projetos'],['pessoal','Casa e família ↗'],['investir','Investir'],['manual','Manual'],['tutoriais','Tutoriais'],['regras','Regras'],['importar','Importar antigos'],['config','Configurações']];
+const MENU_PADRAO = [['inicio','Início'],['prazos','Prazos e publicações'],['agenda','Agenda'],['mensageria','Mensagens'],['whatsapp','Conversas do WhatsApp'],['captacao','Captação'],['clientes','Clientes'],['parceiros','Parceiros'],['parceria','Parceria ↗'],['casos','Casos'],['processos','Processos'],['andamento','Andamento'],['prev','Previdenciário'],['banc','Bancário'],['minutas','Minutas'],['playbook','Playbook'],['documentos','Documentos'],['dicionario','Dicionário'],['aprender','Aprender'],['financeiro','Financeiro'],['notas','Notas fiscais'],['cenarios','Cenários'],['metricas','Métricas'],['jurimetria','Jurimetria'],['projetos','Ideias e projetos'],['pessoal','Casa e família ↗'],['manual','Manual'],['tutoriais','Tutoriais'],['regras','Regras'],['importar','Importar antigos'],['config','Configurações']];
 /* Ordem anterior, guardada só para reconhecer quem nunca mexeu no menu. */
 const MENU_ORDEM_ANTIGA = ['inicio','prazos','agenda','captacao','casos','processos','andamento','clientes','mensageria','metricas','jurimetria','financeiro','parceiros','minutas','playbook','aprender','dicionario','documentos','tutoriais','regras','importar','manual','investir','pessoal','config'];
 let MENUCFG = MENU_PADRAO.map(([k,r]) => ({ k, r, v:true }));
@@ -626,14 +626,15 @@ const grupoDe = k => (GRUPOS.find(([, ks]) => ks.includes(k)) || ['Outros'])[0];
 /* Os grupos contam a mesma história em voz alta: o dia, a pessoa que chega, o
    caso que se abre, a peça que se escreve, a conta do escritório, o seu bolso e,
    por último, o sistema. Cada grupo tem no máximo cinco itens, para caber no
-   olho de uma vez. */
+   olho de uma vez — o Escritório tem seis desde que Cenários entrou no lugar da
+   antiga tela Investir (que continua em #/investir, fora do menu). */
 const GRUPOS = [
   ['Meu dia',           ['inicio','prazos','agenda','mensageria','whatsapp']],
   ['Pessoas',           ['captacao','clientes','parceiros','parceria']],
   ['Casos e processos', ['casos','processos','andamento','prev','banc']],
   ['Escrever',          ['minutas','playbook','documentos','dicionario','aprender']],
-  ['Escritório',        ['financeiro','notas','metricas','jurimetria','projetos']],
-  ['Meu bolso',         ['pessoal','investir']],
+  ['Escritório',        ['financeiro','notas','cenarios','metricas','jurimetria','projetos']],
+  ['Meu bolso',         ['pessoal']],
   ['Sistema',           ['manual','tutoriais','regras','importar','config']],
 ];
 /* Um ícone e uma cor por grupo, só para o olho achar o grupo mais depressa. */
@@ -18420,6 +18421,288 @@ window.salvarInvestir = async function(){
   telaInvestir();
 };
 
+/* ================================================================ CENÁRIOS
+   O Financeiro diz o que já aconteceu e o que está lançado para vencer. Esta tela
+   pega isso e pergunta "e se": se entrar menos caso novo, se cliente atrasar, se
+   eu puser dinheiro em anúncio a partir de tal mês. Projeta o caixa mês a mês em
+   três cenários e responde o que importa para decidir: o mês em que o caixa fica
+   mais baixo, se ele fura a reserva e quanto dá para pôr em tráfego sem furar.
+   - O que já está lançado entra como está, só com a parte do escritório (o
+     percentual do parceiro sai; o repasse lançado à parte não é contado de novo).
+   - Despesa fixa: a lançada; depois do último mês lançado, a mediana dos próximos
+     seis meses, para a projeção não "ganhar" dinheiro quando os lançamentos acabam.
+   - Imposto: o DAS lançado; nos outros meses, o percentual sobre o que entrou no
+     mês anterior, que é como o Simples cobra.
+   - Caso novo: paga o honorário médio em N parcelas, começando depois da defasagem.
+   As premissas ficam em preferencia (chave 'cenarios'), não no navegador. */
+let CEN = null;
+const CEN_PADRAO = { caixa: 0, reserva: 10000, meses: 18, casos: 2, ticket: 3000, parcelas: 4, defasagem: 1,
+  imposto: 6, extras: 0, trafego: 0, trafego_inicio: 1, trafego_meses: 6, ads_baixo: 0, ads_medio: 1, ads_alto: 2 };
+/* O que muda de um cenário para outro: quantos casos novos entram (sobre a premissa),
+   quanto do que está lançado de fato se recebe, quanto do que está atrasado se recupera
+   e quantos clientes o anúncio traz (cada cenário lê o seu campo). */
+const CEN_CEN = [
+  { k: 'pessimista', nome: 'Pessimista', cor: 'var(--crit)', casos: 0.5, recebe: 0.85, atraso: 0,   ads: 'ads_baixo' },
+  { k: 'realista',   nome: 'Realista',   cor: 'var(--serie)', casos: 1,  recebe: 0.95, atraso: 0.5, ads: 'ads_medio' },
+  { k: 'otimista',   nome: 'Otimista',   cor: 'var(--good)', casos: 1.4, recebe: 1,    atraso: 1,   ads: 'ads_alto' },
+];
+const cenR2 = v => Math.round(v * 100) / 100;
+const cenMesMais = (ym, n) => { const [a, m] = ym.split('-').map(Number); return new Date(Date.UTC(a, m - 1 + n, 1)).toISOString().slice(0, 7); };
+const cenRot = ym => MES[Number(ym.slice(5)) - 1] + '/' + ym.slice(2, 4);
+const cenImposto = l => /imposto|simples nacional|\bdas\b/i.test((l.categoria?.nome || '') + ' ' + (l.descricao || ''));
+// parte do escritório numa entrada: sem o percentual do parceiro, quando ele está marcado
+const cenProprio = l => Number(l.valor || 0) * (l.tipo === 'entrada' && l.parceiro_id && Number(l.percentual_parceiro) > 0 ? 1 - Number(l.percentual_parceiro) / 100 : 1);
+const cenK = v => (Math.abs(v) >= 1e4 ? 'R$ ' + (v / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mil' : 'R$ ' + Math.round(v).toLocaleString('pt-BR'));
+
+function cenDados(L){
+  const H = hoje(), mes0 = H.slice(0, 7);
+  const soma = a => cenR2(a.reduce((t, l) => t + Number(l.valor || 0), 0));
+  // histórico de caixa: os 12 meses anteriores e o atual
+  const hist = [];
+  for (let i = -12; i <= 0; i++) {
+    const m = cenMesMais(mes0, i), pg = L.filter(l => l.situacao === 'pago' && String(l.pagamento || '').slice(0, 7) === m);
+    const ent = soma(pg.filter(l => l.tipo === 'entrada')), rep = soma(pg.filter(finEhRepasse));
+    hist.push({ m, receita: cenR2(ent - rep), despesas: soma(pg.filter(l => l.tipo === 'saida' && !finEhRepasse(l))) });
+  }
+  // o que está lançado e em aberto, por mês de vencimento
+  const abertos = L.filter(l => l.situacao !== 'pago'), porMes = {};
+  let atrasoEnt = 0, atrasoSai = 0;
+  for (const l of abertos) {
+    if (l.tipo === 'saida' && finEhRepasse(l)) continue;   // a parte do parceiro já sai em cenProprio
+    const v = cenProprio(l);
+    if (l.vencimento < H) { if (l.tipo === 'entrada') atrasoEnt += v; else atrasoSai += v; continue; }
+    const m = String(l.vencimento).slice(0, 7), x = porMes[m] || (porMes[m] = { ent: 0, sai: 0, imp: 0 });
+    if (l.tipo === 'entrada') x.ent += v; else if (cenImposto(l)) x.imp += v; else x.sai += v;
+  }
+  const prox = [1, 2, 3, 4, 5, 6].map(i => (porMes[cenMesMais(mes0, i)] || { sai: 0 }).sai).sort((a, b) => a - b);
+  const baseFixa = cenR2((prox[2] + prox[3]) / 2);
+  // sugestão pelo histórico: clientes cuja primeira entrada caiu nos últimos 12 meses
+  const prim = {}, totCli = {};
+  for (const l of L) if (l.tipo === 'entrada' && l.cliente_id) {
+    if (!prim[l.cliente_id] || l.vencimento < prim[l.cliente_id]) prim[l.cliente_id] = l.vencimento;
+    totCli[l.cliente_id] = (totCli[l.cliente_id] || 0) + cenProprio(l);
+  }
+  const ini = cenMesMais(mes0, -12) + '-01', novos = Object.keys(prim).filter(id => prim[id] >= ini && prim[id] <= H);
+  const ult6 = hist.slice(-7, -1);
+  return { H, mes0, hist, porMes, baseFixa, atrasoEnt: cenR2(atrasoEnt), atrasoSai: cenR2(atrasoSai),
+    sugCasos: Math.round(novos.length / 12 * 10) / 10,
+    sugTicket: novos.length ? Math.round(novos.reduce((t, id) => t + totCli[id], 0) / novos.length) : 0,
+    media6: { receita: cenR2(ult6.reduce((t, h) => t + h.receita, 0) / 6), despesas: cenR2(ult6.reduce((t, h) => t + h.despesas, 0) / 6) } };
+}
+
+function cenProjetar(c, p, trafego = Number(p.trafego) || 0, inicio = Number(p.trafego_inicio) || 1){
+  const D = CEN.dados, N = Math.max(3, Math.min(36, Math.round(p.meses) || 18));
+  const casos = (Number(p.casos) || 0) * c.casos, ticket = Number(p.ticket) || 0;
+  const parc = Math.max(1, Math.round(p.parcelas) || 1), def = Math.max(0, Math.round(p.defasagem) || 0);
+  const adsCasos = Number(p[c.ads]) || 0, tIni = Math.max(1, Math.round(inicio)) - 1, tFim = tIni + Math.max(1, Math.round(p.trafego_meses) || 1);
+  const linhas = []; let caixa = Number(p.caixa) || 0, entAnt = 0;
+  for (let i = 0; i < N; i++) {
+    const m = cenMesMais(D.mes0, i), reg = D.porMes[m] || { ent: 0, sai: 0, imp: 0 };
+    let novos = 0, deAds = 0;
+    for (let j = 0; j <= i; j++) { const k = i - j - def; if (k < 0 || k >= parc) continue;
+      novos += casos * ticket / parc; if (trafego > 0 && j >= tIni && j < tFim) deAds += adsCasos * ticket / parc; }
+    const ent = reg.ent * c.recebe + (i === 0 ? D.atrasoEnt * c.atraso : 0) + novos + deAds;
+    // no mês corrente o que já foi pago está no caixa de hoje: só o lançado em aberto
+    const fixa = i === 0 ? reg.sai : Math.max(reg.sai, D.baseFixa);
+    const imp = reg.imp || entAnt * (Number(p.imposto) || 0) / 100;
+    const ads = trafego > 0 && i >= tIni && i < tFim ? trafego : 0;
+    const sai = fixa + imp + (Number(p.extras) || 0) + ads + (i === 0 ? D.atrasoSai : 0);
+    caixa += ent - sai; entAnt = ent;
+    linhas.push({ m, ent: cenR2(ent), lancado: cenR2(reg.ent * c.recebe), novos: cenR2(novos), deAds: cenR2(deAds),
+      fixa: cenR2(fixa), imp: cenR2(imp), ads, sai: cenR2(sai), caixa: cenR2(caixa) });
+  }
+  const fundo = linhas.reduce((a, b) => (b.caixa < a.caixa ? b : a), linhas[0]);
+  const furo = linhas.find(l => l.caixa < (Number(p.reserva) || 0));
+  return { linhas, fundo, furo, fim: linhas[linhas.length - 1].caixa };
+}
+// maior gasto mensal em anúncio que mantém o pessimista acima da reserva o tempo todo
+function cenTeto(p, inicio){
+  const c = CEN_CEN[0], res = Number(p.reserva) || 0, ok = v => cenProjetar(c, p, v, inicio).fundo.caixa >= res;
+  if (!ok(0)) return 0;
+  let lo = 0, hi = 50000; if (ok(hi)) return hi;
+  for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; ok(mid) ? lo = mid : hi = mid; }
+  return Math.floor(lo / 50) * 50;
+}
+
+/* gráfico de linhas: uma série por cenário, a reserva tracejada; o título de cada ponto vira dica */
+function cenGrafLinha(series, rots, reserva){
+  const W = 720, H = 260, ml = 80, mr = 14, mt = 14, mb = 30;
+  const vals = series.flatMap(s => s.vals).concat([reserva, 0]);
+  let lo = Math.min(...vals), hi = Math.max(...vals); const pad = (hi - lo || 1) * 0.08;
+  lo = lo >= 0 ? 0 : lo - pad; hi += pad;   // eixo começa no zero quando nada fica negativo
+  const x = i => ml + (W - ml - mr) * i / Math.max(1, rots.length - 1), y = v => mt + (H - mt - mb) * (1 - (v - lo) / (hi - lo));
+  const ticks = [0, 1, 2, 3, 4].map(k => lo + (hi - lo) * k / 4), passo = Math.ceil(rots.length / 9);
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="Caixa projetado mês a mês">
+    ${ticks.map(t => `<line x1="${ml}" x2="${W - mr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--ln)"/>
+      <text x="${ml - 8}" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="var(--i3)">${cenK(t)}</text>`).join('')}
+    ${lo < 0 ? `<line x1="${ml}" x2="${W - mr}" y1="${y(0)}" y2="${y(0)}" stroke="var(--i3)"/>` : ''}
+    ${rots.map((r, i) => i % passo ? '' : `<text x="${x(i)}" y="${H - 9}" text-anchor="middle" font-size="11" fill="var(--i3)">${r}</text>`).join('')}
+    <line x1="${ml}" x2="${W - mr}" y1="${y(reserva)}" y2="${y(reserva)}" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="${W - mr}" y="${y(reserva) - 5}" text-anchor="end" font-size="11" fill="var(--warn)">reserva ${cenK(reserva)}</text>
+    ${series.map(s => `<path d="${s.vals.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ')}" fill="none"
+        stroke="${s.cor}" stroke-width="${s.fino ? 1.5 : 2.2}" ${s.fino ? 'stroke-dasharray="2 4"' : ''} stroke-linejoin="round" stroke-linecap="round"/>
+      ${s.vals.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="${s.fino ? 2 : 3}" fill="${s.cor}"><title>${esc(s.nome)} · ${rots[i]}: ${rs(v)}</title></circle>`).join('')}`).join('')}
+  </svg>`;
+}
+/* barras lado a lado: o que entra e o que sai em cada mês */
+function cenGrafBarras(rots, a, b, corA, corB, nomeA, nomeB){
+  const W = 720, H = 230, ml = 80, mr = 14, mt = 12, mb = 30, max = Math.max(1, ...a, ...b) * 1.08;
+  const larg = (W - ml - mr) / rots.length, bw = Math.max(3, larg * 0.36), y = v => mt + (H - mt - mb) * (1 - v / max);
+  const ticks = [0, 1, 2, 3].map(k => max * k / 3), passo = Math.ceil(rots.length / 9);
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="${esc(nomeA)} e ${esc(nomeB)} por mês">
+    ${ticks.map(t => `<line x1="${ml}" x2="${W - mr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--ln)"/>
+      <text x="${ml - 8}" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="var(--i3)">${cenK(t)}</text>`).join('')}
+    ${rots.map((r, i) => { const x0 = ml + larg * i + larg / 2;
+      return `<rect x="${x0 - bw - 1}" y="${y(a[i])}" width="${bw}" height="${Math.max(0, y(0) - y(a[i]))}" rx="2" fill="${corA}"><title>${esc(nomeA)} · ${r}: ${rs(a[i])}</title></rect>
+        <rect x="${x0 + 1}" y="${y(b[i])}" width="${bw}" height="${Math.max(0, y(0) - y(b[i]))}" rx="2" fill="${corB}"><title>${esc(nomeB)} · ${r}: ${rs(b[i])}</title></rect>
+        ${i % passo ? '' : `<text x="${x0}" y="${H - 9}" text-anchor="middle" font-size="11" fill="var(--i3)">${r}</text>`}`; }).join('')}
+  </svg>`;
+}
+const cenLeg = itens => `<div style="display:flex;gap:14px;flex-wrap:wrap;padding:0 18px 4px;font-size:12px;color:var(--i2)">${itens.map(([cor, nome, trac]) =>
+  `<span style="display:inline-flex;align-items:center;gap:6px"><span style="width:16px;height:0;border-top:${trac ? '2px dashed' : '3px solid'} ${cor}"></span>${esc(nome)}</span>`).join('')}</div>`;
+
+async function telaCenarios(){
+  app.innerHTML = menu('cenarios') + '<main><h1>Cenários</h1><p class="meta">Lendo o Financeiro…</p></main>' + rodape();
+  const [lc, pf, pi] = await Promise.all([
+    sb.from('lancamento').select('tipo,valor,vencimento,pagamento,situacao,descricao,nota_fiscal_id,parceiro_id,percentual_parceiro,cliente_id,categoria:categoria_id(nome)'),
+    sb.from('preferencia').select('valor').eq('chave', 'cenarios').maybeSingle(),
+    sb.from('plano_investimento').select('*').maybeSingle(),
+  ]);
+  if (lc.error) return erro(lc.error.message);
+  const L = (lc.data || []).filter(l => !/cancel/.test(l.situacao || ''));
+  CEN = { dados: cenDados(L), p: null };
+  const D = CEN.dados, inv = pi.data;
+  // premissas: as guardadas; senão as da antiga tela Investir; senão o que o histórico sugere
+  CEN.p = Object.assign({}, CEN_PADRAO,
+    { casos: D.sugCasos || CEN_PADRAO.casos, ticket: D.sugTicket || CEN_PADRAO.ticket },
+    inv ? { caixa: Number(inv.caixa_atual) || 0, reserva: Number(inv.reserva_minima) || CEN_PADRAO.reserva,
+      trafego: Number(inv.investimento_mes) || 0, trafego_meses: Number(inv.meses_teste) || 6 } : {},
+    pf.data?.valor && typeof pf.data.valor === 'object' ? pf.data.valor : {});
+  const p = CEN.p;
+  const campo = (k, rot, passo = '1', dica = '') => `<label class="nfc" title="${esc(dica)}"><span class="sub">${rot}</span>
+    <input type="number" step="${passo}" id="cen-${k}" value="${p[k]}" oninput="cenMudar()" style="width:118px"></label>`;
+  app.innerHTML = menu('cenarios') + `
+  <main><h1>Cenários</h1>
+  <p class="meta">O caixa dos próximos meses a partir do que está lançado no Financeiro, em três hipóteses.
+    Mexa nas premissas e veja na hora; "Guardar" deixa os números salvos para a próxima vez.</p>
+
+  <div class="card"><h2>Premissas</h2>
+    <p class="nota">O sistema não sabe o saldo do banco: informe o caixa de hoje. O resto já vem do Financeiro.
+      Pelo histórico, entraram <b>${D.sugCasos.toLocaleString('pt-BR')}</b> cliente(s) novo(s) por mês nos últimos 12 meses,
+      com <b>${rs(D.sugTicket)}</b> de honorário próprio por cliente.</p>
+    <div style="padding:0 18px 8px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <span class="sub" style="width:100%;margin:0">O escritório hoje</span>
+      ${campo('caixa', 'Caixa hoje (R$)', '0.01')}
+      ${campo('reserva', 'Reserva que não fura (R$)', '0.01', 'abaixo disso o mês aparece em vermelho')}
+      ${campo('extras', 'Outras despesas/mês (R$)', '0.01', 'o que não está lançado: pró-labore, retirada, contratação')}
+      ${campo('imposto', 'Simples sobre o recebido (%)', '0.1')}
+      ${campo('meses', 'Meses à frente', '1')}
+    </div>
+    <div style="padding:0 18px 8px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <span class="sub" style="width:100%;margin:0">Casos novos sem anúncio (cenário realista; o pessimista usa metade e o otimista 40% a mais)</span>
+      ${campo('casos', 'Casos novos/mês', '0.1')}
+      ${campo('ticket', 'Honorário próprio por caso (R$)', '0.01')}
+      ${campo('parcelas', 'Em quantas parcelas', '1')}
+      ${campo('defasagem', 'Meses até a 1ª parcela', '1', '0 = paga no mês em que fecha')}
+    </div>
+    <div style="padding:0 18px 14px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <span class="sub" style="width:100%;margin:0">Tráfego pago</span>
+      ${campo('trafego', 'Anúncio por mês (R$)', '50')}
+      ${campo('trafego_inicio', 'Começar no mês nº', '1', '1 = este mês')}
+      ${campo('trafego_meses', 'Por quantos meses', '1')}
+      ${campo('ads_baixo', 'Clientes/mês: pessimista', '0.5')}
+      ${campo('ads_medio', 'realista', '0.5')}
+      ${campo('ads_alto', 'otimista', '0.5')}
+    </div>
+    <div style="padding:0 18px 16px;display:flex;gap:8px;align-items:center">
+      <button class="btn ok" onclick="cenGuardar()">Guardar premissas</button>
+      <span class="sub" id="cen-st" style="margin:0"></span></div>
+  </div>
+  <div id="cen-res"></div>
+  </main>` + rodape();
+  cenPintar();
+}
+window.cenMudar = () => {
+  for (const k of Object.keys(CEN_PADRAO)) { const e = document.getElementById('cen-' + k); if (e && e.value !== '' && isFinite(Number(e.value))) CEN.p[k] = Number(e.value); }
+  cenPintar();
+};
+window.cenGuardar = async () => {
+  const st = document.getElementById('cen-st'); st.style.color = 'var(--i3)'; st.textContent = 'guardando…';
+  if (!ESC_ID) { const { data } = await sb.from('escritorio').select('id').limit(1).single(); ESC_ID = data?.id; }
+  const { error } = await sb.from('preferencia').upsert({ escritorio_id: ESC_ID, chave: 'cenarios', valor: CEN.p, atualizado_em: new Date().toISOString() },
+    { onConflict: 'escritorio_id,chave' });
+  st.style.color = error ? 'var(--crit)' : 'var(--good)'; st.textContent = error ? 'erro: ' + error.message : 'guardado';
+};
+
+function cenPintar(){
+  const alvo = document.getElementById('cen-res'); if (!alvo || !CEN) return;
+  const p = CEN.p, D = CEN.dados, res = Number(p.reserva) || 0, tr = Number(p.trafego) || 0;
+  const R = CEN_CEN.map(c => ({ c, r: cenProjetar(c, p) }));
+  const semAds = cenProjetar(CEN_CEN[1], p, 0);
+  const rots = R[0].r.linhas.map(l => cenRot(l.m));
+  const teto = cenTeto(p, p.trafego_inicio);
+  // primeiro mês em que dá para começar o anúncio pretendido sem o pessimista furar a reserva
+  let inicioSeguro = null;
+  if (tr > 0) for (let i = 1; i <= rots.length; i++) if (cenProjetar(CEN_CEN[0], p, tr, i).fundo.caixa >= res) { inicioSeguro = i; break; }
+  const real = R[1].r, pess = R[0].r;
+  const k = (n, l, cls = '') => `<div class="kpi ${cls}"><div class="n" style="font-size:20px">${n}</div><div class="l">${l}</div></div>`;
+  const veredito = tr <= 0
+    ? `Sem anúncio nas premissas. Com o caixa e a reserva de hoje, o pessimista aguenta até <b>${rs(teto)}</b> por mês de anúncio
+       durante ${p.trafego_meses} mês(es), começando no mês ${p.trafego_inicio}${teto === 0 ? ' — ou seja, nada: mesmo sem anúncio o pessimista já fura a reserva' : ''}.`
+    : pess.furo
+      ? `<span style="color:var(--crit)"><b>Ainda não é seguro.</b></span> Com ${rs(tr)} por mês a partir de ${rots[Math.max(0, p.trafego_inicio - 1)] || '—'},
+         o cenário pessimista fura a reserva em <b>${cenRot(pess.furo.m)}</b> (caixa de ${rs(pess.furo.caixa)}).
+         ${teto > 0 ? `Começando no mesmo mês, o teto seguro é <b>${rs(teto)}</b> por mês.` : 'Começando no mesmo mês, nenhum valor é seguro.'}
+         ${inicioSeguro ? `Mantendo ${rs(tr)}, dá para começar com segurança em <b>${rots[inicioSeguro - 1]}</b> (mês ${inicioSeguro}).` : `Mantendo ${rs(tr)}, nenhum mês do horizonte é seguro.`}`
+      : `<span style="color:var(--good)"><b>É seguro pelo caixa.</b></span> Mesmo no pessimista, com ${rs(tr)} por mês a partir de ${rots[Math.max(0, p.trafego_inicio - 1)] || '—'},
+         o caixa não fica abaixo da reserva; o ponto mais baixo é ${rs(pess.fundo.caixa)} em ${cenRot(pess.fundo.m)}. O teto, com essas premissas, é ${rs(teto)} por mês.`;
+  const custoAds = tr * Math.max(1, Math.round(p.trafego_meses) || 1), empate = Number(p.ticket) > 0 ? tr / Number(p.ticket) : 0;
+  const voltaAds = real.linhas.reduce((t, l) => t + l.deAds, 0);
+  alvo.innerHTML = `
+  <div class="kpis">
+    ${R.map(({ c, r }) => k(rs(r.fundo.caixa), `ponto mais baixo · ${c.nome.toLowerCase()} (${cenRot(r.fundo.m)})`, r.fundo.caixa < res ? 'al' : '')).join('')}
+    ${k(rs(real.fim), `caixa em ${rots[rots.length - 1]} · realista`, real.fim < res ? 'al' : '')}
+  </div>
+
+  <div class="card"><h2>Caixa projetado</h2>
+    <p class="nota">Saldo no fim de cada mês. A linha pontilhada é o realista sem nenhum anúncio, para comparar.</p>
+    ${cenLeg(R.map(({ c }) => [c.cor, c.nome]).concat([['var(--i3)', 'Realista sem anúncio', true], ['var(--warn)', 'Reserva', true]]))}
+    <div style="padding:4px 18px 14px">${cenGrafLinha(R.map(({ c, r }) => ({ nome: c.nome, cor: c.cor, vals: r.linhas.map(l => l.caixa) }))
+      .concat(tr > 0 ? [{ nome: 'Realista sem anúncio', cor: 'var(--i3)', vals: semAds.linhas.map(l => l.caixa), fino: true }] : []), rots, res)}</div>
+  </div>
+
+  <div class="card"><h2>Tráfego pago: quando é seguro</h2>
+    <p class="nota" style="font-size:14px;color:var(--ink)">${veredito}</p>
+    ${tr > 0 ? `<p class="nota">O teste custa ${rs(custoAds)} no total. Para empatar, o anúncio precisa trazer
+      <b>${empate.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} cliente(s) por mês</b> com o honorário de ${rs(p.ticket)}.
+      No realista (${p.ads_medio} por mês), o que esses clientes pagam dentro do horizonte soma ${rs(voltaAds)}${voltaAds < custoAds ? ' — menos do que o anúncio custou; o resto cai depois, se cair' : ''}.
+      A regra usada é a do pessimista: só é seguro se, dando tudo errado, o caixa não passa da reserva.</p>` : ''}
+  </div>
+
+  <div class="duas">
+    <div class="card"><h2>Entradas e saídas · realista</h2>
+      <p class="nota">Entradas = o lançado (95%) + casos novos + clientes do anúncio. Saídas = fixas, imposto, extras e anúncio.</p>
+      ${cenLeg([['var(--good)', 'Entradas'], ['var(--crit)', 'Saídas']])}
+      <div style="padding:4px 18px 14px">${cenGrafBarras(rots, real.linhas.map(l => l.ent), real.linhas.map(l => l.sai), 'var(--good)', 'var(--crit)', 'Entradas', 'Saídas')}</div></div>
+    <div class="card"><h2>Últimos 12 meses</h2>
+      <p class="nota">O que de fato entrou (sem os repasses) e saiu. Média dos últimos 6 meses fechados: receita ${rs(D.media6.receita)}, despesas ${rs(D.media6.despesas)}.</p>
+      ${cenLeg([['var(--serie)', 'Receita própria'], ['var(--warn)', 'Despesas']])}
+      <div style="padding:4px 18px 14px">${cenGrafBarras(D.hist.map(h => cenRot(h.m)), D.hist.map(h => h.receita), D.hist.map(h => h.despesas), 'var(--serie)', 'var(--warn)', 'Receita própria', 'Despesas')}</div></div>
+  </div>
+
+  <div class="card"><h2>Mês a mês · realista</h2>
+    <div style="overflow-x:auto"><table><thead><tr><th>Mês</th><th>Já lançado</th><th>Casos novos</th><th>Do anúncio</th><th>Fixas</th><th>Imposto</th><th>Anúncio</th><th>Saldo do mês</th><th>Caixa</th></tr></thead><tbody>
+      ${real.linhas.map(l => `<tr><td>${cenRot(l.m)}</td><td>${rs(l.lancado)}</td><td>${rs(l.novos)}</td><td>${rs(l.deAds)}</td><td>${rs(l.fixa)}</td><td>${rs(l.imp)}</td>
+        <td>${rs(l.ads)}</td><td style="${l.ent - l.sai < 0 ? 'color:var(--crit)' : ''}">${rs(cenR2(l.ent - l.sai))}</td>
+        <td style="${l.caixa < res ? 'color:var(--crit);font-weight:600' : ''}">${rs(l.caixa)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="nota">Despesa fixa depois do último mês lançado: ${rs(D.baseFixa)} por mês (a mediana dos próximos seis).
+      ${D.atrasoEnt ? `Há ${rs(D.atrasoEnt)} a receber já vencido: o realista conta metade no mês atual, o pessimista nada, o otimista tudo.` : ''}
+      ${D.atrasoSai ? `E ${rs(D.atrasoSai)} a pagar já vencido, contado no mês atual.` : ''}
+      Entradas em parceria entram só com a parte do escritório.</p>
+  </div>`;
+}
+
 /* ---------------------------------------------------------- parcerias (config)
    A parceria é a segunda porta do sistema: um endereço próprio (parceria/) para
    o advogado de fora com quem se divide trabalho. Quem entra por lá NÃO é
@@ -18873,6 +19156,7 @@ async function rota(){
   if(h.startsWith('#/documentos')) return telaDocumentos();
   if(h.startsWith('#/tutoriais'))  return telaTutoriais();
   if(h.startsWith('#/auditoria'))  return telaAuditoria();
+  if(h.startsWith('#/cenarios'))   return telaCenarios();
   if(h.startsWith('#/investir'))   return telaInvestir();
   if(h.startsWith('#/ficha/'))     return telaFicha(h.split('/')[2]);
   if(h.startsWith('#/extrato/'))   return abrirExtrato(h.split('/')[2]);
