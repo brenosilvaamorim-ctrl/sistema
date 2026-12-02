@@ -670,6 +670,10 @@ function nomeComParcela(apelido, original, l){
   const p = l && l.parcela ? { parcela: l.parcela, total_parcelas: l.total_parcelas } : extParcela(original);
   return p.parcela && p.total_parcelas ? `${apelido} (${p.parcela}/${p.total_parcelas})` : apelido;
 }
+/* O trecho que a regra guarda por padrão: a descrição sem as palavras que têm número. O
+   "0193" de "UBER *TRIP 0193" e o "2K3" de "AMAZON MKTP BR*2K3" mudam a cada compra; se
+   ficassem no trecho, a regra nunca mais casaria. */
+const padraoSugerido = d => { const k = parcChave(d); return k.split(' ').filter(w => !/\d/.test(w)).join(' ') || k; };
 const semParcela = t => String(t || '').replace(/\s*\(\d{1,2}\/\d{1,2}\)\s*$/, '').trim();
 /* Na fatura, crédito é de dois tipos: o pagamento da fatura anterior (que não é dinheiro
    novo, é o mesmo dinheiro voltando) e o estorno (que desconta uma compra). */
@@ -984,7 +988,7 @@ window.importarExtrato = async () => {
     const l = EXT.linhas[i]; if (!l || !EXTMARCA.has(i)) continue;
     const cat = EXTCAT[i] !== undefined ? EXTCAT[i] : catId(l.categoria_sugerida);
     if (!EXTNOME[i] && !cat) continue;
-    const r = await guardarRegra(l.descricao, EXTNOME[i] || '', cat);
+    const r = await guardarRegra(padraoSugerido(l.descricao), EXTNOME[i] || '', cat);
     if (!r.error) regras++;
   }
   st.style.color='var(--ok)';
@@ -1744,7 +1748,7 @@ async function telaPessoal(){
         <span class="sub" style="margin:0">no banco: <b>${esc(l.descricao_original)}</b></span>
         <label style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;cursor:pointer">
           <input type="checkbox" id="ed-regra"> usar sempre este nome e esta categoria quando a descrição do banco tiver
-          <input id="ed-padrao" value="${esc(parcChave(l.descricao_original))}" style="min-width:200px;font-size:12px"
+          <input id="ed-padrao" value="${esc(padraoSugerido(l.descricao_original))}" style="min-width:200px;font-size:12px"
             title="encurte para o trecho que identifica a loja, ex.: só 'uber'"></label>
         <label style="display:flex;gap:6px;align-items:center;margin-top:4px;cursor:pointer">
           <input type="checkbox" id="ed-retro"> e trocar também nos lançamentos que já estão no sistema</label>
