@@ -1782,7 +1782,7 @@ async function telaPessoal(){
       : x.prev >= .8 * x.teto ? `perto: ${o.aberto ? 'devem sobrar' : 'sobram'} ${rs(x.teto - x.prev)}` : `${o.aberto ? 'devem sobrar' : 'sobram'} ${rs(x.teto - x.prev)}`;
     const faltam = CATS_PADRAO.filter(n => !PES.cats.some(c => parcChave(c.nome) === parcChave(n)));
     return `<p class="meta">${o.aberto
-        ? `<b>Mês aberto:</b> a fatura de ${mesBr(PESMES).split(' de ')[0]} ainda não foi lida. A coluna "previsão" usa o maior entre o que já entrou e a média dos três meses anteriores${o.mesesMedia ? ` (${o.mesesMedia} mês(es) com dados)` : ' — ainda não há meses anteriores com dados'}.`
+        ? `<b>Mês aberto:</b> ${o.passado && o.vazio ? 'nada foi lançado neste mês; a fatura dele não foi lida' : `a fatura de ${mesBr(PESMES).split(' de ')[0]} ainda não foi lida`}. A coluna "previsão" usa o maior entre o que já entrou e a média dos três meses anteriores${o.mesesMedia ? ` (${o.mesesMedia} mês(es) com dados)` : ' — ainda não há meses anteriores com dados'}.`
         : `<b>Mês fechado:</b> ${o.porFatura ? 'a fatura do mês já foi lida' : 'o mês já passou'}; a previsão é o próprio gasto.`}
       O teto é um limite que vocês se dão — o sistema não impede nada, só mostra.</p>
     ${o.linhas.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Categoria</th><th>Gasto</th><th>Previsão</th><th>Média 3 meses</th><th>Teto</th><th style="min-width:160px"></th></tr></thead><tbody>
@@ -1794,7 +1794,7 @@ async function telaPessoal(){
         <td>${x.id ? `<input type="number" step="10" min="0" value="${x.teto || ''}" placeholder="sem teto" style="width:100px;font-size:12px"
             onchange="mudarTeto('${x.id}', this.value)">` : ''}</td>
         <td>${x.teto ? `<div style="height:6px;background:var(--ln);border-radius:3px"><div style="height:6px;border-radius:3px;background:${corDe(x)};width:${Math.min(100, Math.round(x.prev / x.teto * 100))}%"></div></div>` : ''}
-          <span class="sub" style="margin:3px 0 0">${x.id ? dica(x) : `${x.n} lançamento(s) sem categoria: escolha no extrato abaixo`}</span></td></tr>`).join('')}
+          <span class="sub" style="margin:3px 0 0">${x.id ? dica(x) : x.n ? `${x.n} lançamento(s) sem categoria: escolha no extrato abaixo` : ''}</span></td></tr>`).join('')}
       <tr><td><b>Com teto</b></td><td><b>${rs(o.gastoComTeto)}</b></td><td><b>${rs(o.prevComTeto)}</b></td><td></td><td><b>${rs(o.somaTetos)}</b></td>
         <td><span class="sub" style="margin:0">${o.somaTetos ? (o.prevComTeto > o.somaTetos ? `<span style="color:var(--crit)">acima em ${rs(o.prevComTeto - o.somaTetos)}</span>` : `cabem ${rs(o.somaTetos - o.prevComTeto)}`) : 'nenhum teto definido'}</span></td></tr>
       </tbody></table></div>` : '<div class="vazio">Nenhum gasto neste mês nem nos três anteriores.</div>'}
@@ -2143,8 +2143,11 @@ const CATS_PADRAO = ['Mercado','Comer fora','Farmácia','Combustível','Transpor
 function orcamentoDoMes(){
   const mesHoje = hojeLocal().slice(0,7);
   const porFatura = EXTRATOS.some(x => x.tipo === 'fatura' && x.situacao === 'importado' && mesDaFatura(x) === PESMES);
-  const aberto = !porFatura && PESMES >= mesHoje;
   const conta = l => l.tipo === 'saida' && !l.projeto_id && !l.meta_id && !l.financiamento_id;
+  /* Mês que já passou mas não tem nada lançado não está "fechado em zero": a fatura dele só
+     não foi lida. Continua aberto, e a previsão vem da média. */
+  const vazio = !PES.lancs.some(conta);
+  const aberto = !porFatura && (PESMES >= mesHoje || vazio);
   const gasto = {}, n = {};
   PES.lancs.filter(conta).forEach(l => { const k = l.categoria_id || ''; gasto[k] = (gasto[k]||0) + Number(l.valor); n[k] = (n[k]||0) + 1; });
   /* A média divide pelos meses que têm algum gasto lançado: o sistema começou em agosto, e um
@@ -2160,7 +2163,7 @@ function orcamentoDoMes(){
   linhas.forEach(x => { x.prev = aberto ? Math.max(x.gasto, x.media) : x.gasto; });
   linhas.sort((a, b) => (b.teto ? 1 : 0) - (a.teto ? 1 : 0) || b.prev - a.prev);
   const comTeto = linhas.filter(x => x.teto);
-  return { aberto, porFatura, mesesMedia, linhas,
+  return { aberto, porFatura, vazio, passado: PESMES < mesHoje, mesesMedia, linhas,
     somaTetos: comTeto.reduce((a, x) => a + x.teto, 0),
     gastoComTeto: comTeto.reduce((a, x) => a + x.gasto, 0),
     prevComTeto: comTeto.reduce((a, x) => a + x.prev, 0) };
