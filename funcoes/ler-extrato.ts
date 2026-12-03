@@ -78,9 +78,13 @@ Deno.serve(async (req) => {
 
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
+      'anthropic-beta': 'server-side-fallback-2026-07-01' },
     body: JSON.stringify({
-      model: 'claude-sonnet-5', max_tokens: 16000, system: SISTEMA,
+      /* Sonnet 5.5: mesmo preço do 5. A instrução fica em cache — quem manda vários arquivos em
+         seguida paga um décimo por ela a partir do segundo; o arquivo, que muda, fica fora. */
+      model: 'claude-sonnet-5-5', max_tokens: 16000, fallbacks: 'default',
+      system: [{ type: 'text', text: SISTEMA, cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: [bloco,
         { type: 'text', text: `Arquivo: ${nome}. Transcreva TODAS as linhas de movimento, na ordem em que aparecem.${lista}` }] }],
     }),

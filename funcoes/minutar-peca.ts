@@ -31,9 +31,13 @@ function erroClaude(status: number, txt: string) {
 async function claude(sys: string, user: string, key: string, max = 8000) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'claude-sonnet-5', max_tokens: max, system: sys,
-      thinking: { type: 'disabled' },
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
+      'anthropic-beta': 'server-side-fallback-2026-07-01' },
+    /* Sonnet 5.5 não aceita mais desligar o raciocínio (`disabled` dá erro 400). O esforço
+       baixo faz o mesmo papel: pensa pouco e vai direto ao texto. */
+    body: JSON.stringify({ model: 'claude-sonnet-5-5', max_tokens: max, fallbacks: 'default',
+      system: [{ type: 'text', text: sys, cache_control: { type: 'ephemeral' } }],
+      output_config: { effort: 'low' },
       messages: [{ role: 'user', content: user }] }),
   });
   if (!r.ok) throw new Error(erroClaude(r.status, await r.text()));

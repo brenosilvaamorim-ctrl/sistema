@@ -101,10 +101,17 @@ Deno.serve(async (req) => {
 
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'claude-sonnet-5', max_tokens: 16000, system: INSTRUCAO,
-      messages: [{ role: 'user', content:
-        `TESES JÁ NO BANCO:\n${indice}\n\n=== PEÇA (origem: ${origem}) ===\n${texto.slice(0, 120000)}` }] }),
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
+      'anthropic-beta': 'server-side-fallback-2026-07-01' },
+    /* Sonnet 5.5 (mesmo preço do 5, leitura de cache pela metade). A instrução e o índice de
+       teses são iguais de uma peça para a outra: ficam em cache, e a segunda peça absorvida em
+       seguida paga só um décimo por eles. Se o modelo recusar por política de segurança, a API
+       refaz com o modelo de reserva (`fallbacks`). */
+    body: JSON.stringify({ model: 'claude-sonnet-5-5', max_tokens: 16000, fallbacks: 'default',
+      system: [{ type: 'text', text: INSTRUCAO }],
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: `TESES JÁ NO BANCO:\n${indice}`, cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: `=== PEÇA (origem: ${origem}) ===\n${texto.slice(0, 120000)}` }] }] }),
   });
   if (!r.ok) return new Response(JSON.stringify({ erro: erroClaude(r.status, await r.text()) }),
     { status: 502, headers: { ...CORS, 'content-type': 'application/json' } });

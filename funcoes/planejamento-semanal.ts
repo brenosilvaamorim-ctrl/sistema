@@ -125,14 +125,15 @@ async function planejar(contexto: string, key: string) {
   // Opus primeiro: é uma chamada por semana, e o raciocínio de distribuir a semana é o
   // que vale aqui. Se o modelo não estiver disponível na conta, cai para o que as outras
   // funções já usam.
-  const modelos = ['claude-opus-5-5', 'claude-sonnet-5'];
+  const modelos = ['claude-opus-5-5', 'claude-sonnet-5-5'];
   let ultimo = '';
   for (const model of modelos) {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
-      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
+      'anthropic-beta': 'server-side-fallback-2026-07-01' },
       body: JSON.stringify({
-        model, max_tokens: 12000, system: SISTEMA,
+        model, max_tokens: 12000, system: SISTEMA, fallbacks: 'default',
         messages: [{ role: 'user', content: contexto }],
       }),
     });

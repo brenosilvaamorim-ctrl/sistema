@@ -29,7 +29,7 @@ import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2";
 const TZ = "America/Recife"; // Petrolina e Juazeiro: UTC−3, sem horário de verão
 const OFFSET = "-03:00";
 
-const MODELO = Deno.env.get("BOT_MODEL") ?? "claude-opus-5";
+const MODELO = Deno.env.get("BOT_MODEL") ?? "claude-opus-5-5";
 if (!Deno.env.get("ZAPI_INSTANCIA") || !Deno.env.get("ZAPI_TOKEN")) {
   console.error("faltam os segredos ZAPI_INSTANCIA e ZAPI_TOKEN: a assistente não conseguirá responder");
 }

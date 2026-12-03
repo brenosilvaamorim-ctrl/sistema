@@ -29,10 +29,14 @@ function erroClaude(status: number, txt: string) {
 async function redigir(ctx: string, key: string, sistema: string) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
+      'anthropic-beta': 'server-side-fallback-2026-07-01' },
     body: JSON.stringify({
-      model: 'claude-sonnet-5',
+      /* Sonnet 5.5 com esforço baixo: o informativo é curto, e no esforço padrão (alto) o
+         raciocínio podia gastar boa parte dos 1200 tokens antes do texto. */
+      model: 'claude-sonnet-5-5', fallbacks: 'default',
       max_tokens: 1200,
+      output_config: { effort: 'low' },
       system: sistema,
       messages: [{ role: 'user', content: ctx }],
     }),

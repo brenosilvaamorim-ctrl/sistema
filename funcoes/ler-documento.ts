@@ -119,13 +119,17 @@ Deno.serve(async (req) => {
 
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
+      'anthropic-beta': 'server-side-fallback-2026-07-01' },
     body: JSON.stringify({
       /* Contrato vai em Opus: é dele que sai dinheiro lançado, e a cláusula de
          honorário muda de forma a cada área. Os demais modos seguem no Sonnet. */
-      model: contrato ? 'claude-opus-5-5' : 'claude-sonnet-5',
+      model: contrato ? 'claude-opus-5-5' : 'claude-sonnet-5-5', fallbacks: 'default',
       max_tokens: contrato ? 16000 : inss ? 16000 : (nfse ? 4000 : 12000),
-      system: contrato ? SISTEMA_CONTRATO : inss ? SISTEMA_INSS : (nfse ? SISTEMA_NFSE : SISTEMA),
+      // A instrução em cache: várias leituras seguidas (as partes de um processo do INSS) pagam
+      // um décimo por ela a partir da segunda.
+      system: [{ type: 'text', text: contrato ? SISTEMA_CONTRATO : inss ? SISTEMA_INSS : (nfse ? SISTEMA_NFSE : SISTEMA),
+        cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: [bloco,
         { type: 'text', text: `Arquivo: ${nome}. Extraia o que estiver escrito, no formato pedido.` }] }],
     }),
