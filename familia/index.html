@@ -1458,11 +1458,13 @@ async function telaParcelas(){
    categoria e com o nome do jeito do banco; aqui elas ficam juntas, de todos os meses, até
    alguém dar nome, categoria e dono, ou dizer que está certo assim. "Usar sempre" vira regra
    e já arruma, de uma vez, as outras compras com o mesmo trecho do banco. Fica de fora o que
-   tem dono por construção: meta, projeto, financiamento e pagamento de conta fixa. */
+   tem dono por construção: meta, projeto, financiamento, pagamento de conta fixa e pagamento
+   de item da casa (esse nasce na tela A casa, já com o nome do item). */
 async function compraParaRevisar(){
   const { data, error } = await sb.from('pessoal_lancamento').select('*')
     .eq('tipo', 'saida').eq('revisado', false)
     .is('meta_id', null).is('projeto_id', null).is('financiamento_id', null).is('recorrente_id', null)
+    .is('casa_item_id', null)
     .order('data', { ascending: false }).limit(400);
   if (error) throw error;
   return (data || []).filter(l => !l.categoria_id || (l.descricao_original && l.descricao === l.descricao_original));
