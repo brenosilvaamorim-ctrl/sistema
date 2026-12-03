@@ -1,7 +1,9 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Nossa casa</title>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- Versão fixa, com conferência do arquivo: "@2" pegava qualquer 2.x nova que saísse, sem
+     ninguém testar, e um arquivo trocado no CDN rodaria com o login de quem abriu a tela. -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV" crossorigin="anonymous"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Jost:wght@400;500&family=Inter:wght@400;500;600;650&display=swap" media="print" onload="this.media='all'">
 <style>
@@ -286,6 +288,45 @@ nav.lado .dir a{text-decoration:underline;cursor:pointer;padding:0;border:0;disp
 const SB_URL = "https://wrdfyudabvvpvfcrvvzd.supabase.co";
 const SB_KEY = "sb_publishable_EfdAshQdw1P1-lAXtlO9Hw_O8yoP3y5";
 const sb = window.supabase.createClient(SB_URL, SB_KEY);
+/* Rede de segurança das gravações. Dezenas de `await sb.from(...).update(...)` não olham o
+   erro: se o servidor recusa (regra de acesso, coluna que mudou, sessão vencida), a tela segue
+   como se tivesse gravado e o dado some calado. Aqui, toda gravação que volta com erro mostra
+   um aviso no canto da tela — além do que cada tela já faça por conta própria. Leitura não
+   entra (quem lê já trata), nem chamada de função do banco (/rpc), que muitas vezes é consulta. */
+function avisoGravacao(tabela, erro) {
+  let caixa = document.getElementById('aviso-gravacao');
+  if (!caixa) {
+    caixa = document.createElement('div'); caixa.id = 'aviso-gravacao';
+    caixa.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9999;max-width:420px;display:flex;flex-direction:column;gap:8px';
+    document.body.appendChild(caixa);
+  }
+  const d = document.createElement('div');
+  d.setAttribute('role', 'alert');
+  d.style.cssText = 'background:#fff;border:1px solid #d03b3b;border-left:5px solid #d03b3b;border-radius:8px;padding:10px 12px;box-shadow:0 4px 16px rgba(0,0,0,.15);font-size:13.5px;line-height:1.4;cursor:pointer';
+  d.innerHTML = `<b style="color:#d03b3b">Não gravou${tabela ? ' em ' + esc(tabela) : ''}.</b> ${esc(erro?.message || 'erro do servidor')}<div style="color:#78766f;font-size:12px;margin-top:3px">Recarregue a página e confira antes de seguir. Clique para fechar.</div>`;
+  d.onclick = () => d.remove();
+  caixa.appendChild(d);
+  setTimeout(() => d.remove(), 15000);
+  console.error('[gravação recusada]', tabela, erro);
+}
+(function vigiarGravacoes() {
+  try {
+    let p = sb.from('escritorio').select('id');   // não vai ao servidor: o pedido só sai no then
+    while (p && !Object.prototype.hasOwnProperty.call(p, 'then')) p = Object.getPrototypeOf(p);
+    if (!p || p.__vigiado) return;
+    const original = p.then;
+    p.then = function (ok, falha) {
+      const metodo = this.method, url = String(this.url || '');
+      const grava = ['PATCH', 'DELETE', 'PUT'].includes(metodo) || (metodo === 'POST' && !url.includes('/rpc/'));
+      return original.call(this, r => {
+        if (grava && r && r.error) avisoGravacao(url.split('?')[0].split('/').pop(), r.error);
+        return ok ? ok(r) : r;
+      }, falha);
+    };
+    p.__vigiado = true;
+  } catch (e) { console.warn('vigia das gravações não instalada', e); }
+})();
+
 const app = document.getElementById('app');
 const br = s => s ? String(s).slice(0,10).split('-').reverse().join('/') : '—';
 /* Data de hoje pelo relógio de Petrolina, não a UTC: com toISOString, das 21h à meia-noite o
@@ -293,7 +334,8 @@ const br = s => s ? String(s).slice(0,10).split('-').reverse().join('/') : '—'
    virando o mês em 31/12 às 22h. 'sv' é o locale que escreve AAAA-MM-DD. */
 const hoje = () => new Date().toLocaleDateString('sv');
 const dias = d => Math.round((Date.parse(d+'T00:00:00Z') - Date.parse(hoje()+'T00:00:00Z'))/864e5);
-const esc = s => String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* O apóstrofo também: num atributo entre aspas simples, "D'Ávila" fechava o atributo no meio. */
+const esc = s => String(s??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const so = s => String(s??'').replace(/\D/g,'');
 const nomeProprio = s => String(s||'').toLowerCase().replace(/(^|\s|')\p{L}/gu, c => c.toUpperCase());
 const rs = v => Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
