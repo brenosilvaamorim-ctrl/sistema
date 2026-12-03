@@ -18459,15 +18459,17 @@ const cenImposto = l => /imposto|simples nacional|\bdas\b/i.test((l.categoria?.n
 const cenProprio = l => Number(l.valor || 0) * (l.tipo === 'entrada' && l.parceiro_id && Number(l.percentual_parceiro) > 0 ? 1 - Number(l.percentual_parceiro) / 100 : 1);
 const cenK = v => (Math.abs(v) >= 1e4 ? 'R$ ' + (v / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mil' : 'R$ ' + Math.round(v).toLocaleString('pt-BR'));
 
-/* A regra da reserva (02/12/2026): de cada êxito recebido, 20% ficam na conta do escritório até
-   o caixa registrado chegar à reserva. O sistema não mexe em dinheiro; ele mostra quanto deveria
-   ter ficado e quanto falta. Só enxerga o êxito lançado na categoria "Honorários de êxito". */
+/* A regra da reserva (02/12/2026): de todo honorário recebido, 20% ficam na conta do escritório
+   até o caixa registrado chegar à reserva. Começou só para os êxitos e passou, no mesmo dia, para
+   todos os honorários: a reserva fica pronta em uns 3 meses em vez de depender de processo acabar,
+   e a regra deixa de depender da categoria estar certa. O sistema não mexe em dinheiro; ele mostra
+   quanto deveria ter ficado e quanto falta. */
 const cenEhExito = l => l.tipo === 'entrada' && /êxito|exito/i.test(l.categoria?.nome || '');
 function cenReserva(L, pref){
   const p = Object.assign({}, CEN_PADRAO, pref || {}), desde = p.caixa_desde || CEN_DESDE, H = hoje();
   const pagos = L.filter(l => l.situacao === 'pago' && l.pagamento && l.pagamento >= desde && l.pagamento <= H && !/cancel/.test(l.situacao || ''));
   const caixa = cenR2((Number(p.caixa) || 0) + pagos.reduce((t, l) => t + (l.tipo === 'entrada' ? 1 : -1) * Number(l.valor || 0), 0));
-  const ex = pagos.filter(cenEhExito).sort((a, b) => String(a.pagamento).localeCompare(String(b.pagamento)));
+  const ex = pagos.filter(l => l.tipo === 'entrada').sort((a, b) => String(a.pagamento).localeCompare(String(b.pagamento)));
   const exitos = cenR2(ex.reduce((t, l) => t + cenProprio(l), 0)), pct = Number(p.guarda_exito) || 0, meta = Number(p.reserva) || 0;
   return { meta, desde, caixa, ex, exitos, pct, devido: cenR2(exitos * pct / 100), falta: cenR2(Math.max(0, meta - caixa)), completa: meta > 0 && caixa >= meta };
 }
@@ -18479,12 +18481,11 @@ function cenReservaCard(R){
       <div style="height:100%;width:${barra}%;background:${R.completa ? 'var(--good)' : 'var(--warn)'}"></div></div>
       <p class="sub" style="margin:6px 0 0">${rs(R.caixa)} de ${rs(R.meta)} · caixa registrado desde ${br(R.desde)}</p></div>
     <p class="nota">${R.completa
-      ? `<b style="color:var(--good)">Reserva completa.</b> A regra de guardar ${R.pct}% de cada êxito pode parar; a próxima meta é ${rs(R.meta * 2)}.`
-      : `Regra: <b>guardar ${R.pct}% de cada êxito</b> na conta do escritório até completar. Faltam <b>${rs(R.falta)}</b>.
-         ${R.ex.length ? `Desde ${br(R.desde)} entraram ${R.ex.length} êxito(s), somando ${rs(R.exitos)} (parte do escritório):
-           <b>${rs(R.devido)}</b> deveriam ter ficado. ${R.ex.slice(-3).map(l => `${esc(l.cliente?.nome || l.descricao || 'êxito')} (${br(l.pagamento)}): guardar ${rs(cenR2(cenProprio(l) * R.pct / 100))}`).join(' · ')}.`
-         : `Nenhum êxito recebido desde ${br(R.desde)}. Ao dar baixa no próximo, deixe ${R.pct}% dele na conta do escritório.`}
-         Lance o êxito na categoria "Honorários de êxito": é por ela que a regra o reconhece.`}</p></div>`;
+      ? `<b style="color:var(--good)">Reserva completa.</b> A regra de guardar ${R.pct}% de cada honorário pode parar; a próxima meta é ${rs(R.meta * 2)}.`
+      : `Regra: <b>guardar ${R.pct}% de todo honorário recebido</b> na conta do escritório até completar. Faltam <b>${rs(R.falta)}</b>.
+         ${R.ex.length ? `Desde ${br(R.desde)} entraram ${R.ex.length} recebimento(s), somando ${rs(R.exitos)} (parte do escritório):
+           <b>${rs(R.devido)}</b> deveriam ter ficado. ${R.ex.slice(-3).map(l => `${esc(l.cliente?.nome || l.descricao || 'recebimento')} (${br(l.pagamento)}): guardar ${rs(cenR2(cenProprio(l) * R.pct / 100))}`).join(' · ')}.`
+         : `Nenhum honorário recebido desde ${br(R.desde)}. Ao dar baixa no próximo, deixe ${R.pct}% dele na conta do escritório.`}`}</p></div>`;
 }
 function cenDados(L){
   const H = hoje(), mes0 = H.slice(0, 7);
@@ -18541,8 +18542,8 @@ function cenProjetar(c, p, trafego = Number(p.trafego) || 0, inicio = Number(p.t
     const custo = fixa + imp + (Number(p.extras) || 0) + ads + (i === 0 ? D.atrasoSai : 0);
     /* Retirada do sócio: a parte do que SOBRA no mês (entrou menos custou) que vai para a conta
        pessoal. Só existe em mês de sobra: em mês de prejuízo ninguém retira, o caixa é que paga. */
-    // enquanto o caixa está abaixo da reserva, a parte combinada de cada êxito fica antes de qualquer retirada
-    const guarda = caixa < (Number(p.reserva) || 0) ? (reg.exito || 0) * c.recebe * (Number(p.guarda_exito) || 0) / 100 : 0;
+    // enquanto o caixa está abaixo da reserva, a parte combinada de todo honorário fica antes de qualquer retirada
+    const guarda = caixa < (Number(p.reserva) || 0) ? ent * (Number(p.guarda_exito) || 0) / 100 : 0;
     const ret = Math.max(0, ent - custo - guarda) * Math.min(100, Math.max(0, Number(p.retirada) || 0)) / 100;
     const sai = custo + ret;
     caixa += ent - sai; entAnt = ent;
@@ -18636,7 +18637,7 @@ async function telaCenarios(){
       ${campo('reserva', 'Reserva que não fura (R$)', '0.01', 'abaixo disso o mês aparece em vermelho')}
       ${campo('extras', 'Outras despesas/mês (R$)', '0.01', 'o que não está lançado: contratação, aluguel novo')}
       ${campo('retirada', 'Retirada (% da sobra do mês)', '1', 'quanto do que sobra no mês vai para a conta pessoal; 100 = tira tudo o que sobra')}
-      ${campo('guarda_exito', 'Guardar de cada êxito (%)', '1', 'fica no escritório antes da retirada, até o caixa chegar à reserva')}
+      ${campo('guarda_exito', 'Guardar de cada honorário (%)', '1', 'fica no escritório antes da retirada, até o caixa chegar à reserva')}
       ${campo('imposto', 'Simples sobre o recebido (%)', '0.1')}
       ${campo('meses', 'Meses à frente', '1')}
     </div>
