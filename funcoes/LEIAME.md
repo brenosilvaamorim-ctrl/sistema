@@ -91,6 +91,10 @@ muda. Caso previdenciário **não é agendado sozinho**: a triagem vai inteira e
 o e-mail. Para ela passar a oferecer horários também nesses casos, cadastre o segredo
 `BOT_AGENDA_PREV` com o valor `sim` (sem publicar de novo).
 
+**`robo-datajud`, desde 03/12/2026:** depende da coluna `processo.datajud_tentativa_em`
+(`banco/89`). A fila anda pela última tentativa, não pelo último sucesso, e são três consultas de
+cada vez, uma tentativa por processo. Quem pode chamá-lo não muda.
+
 `migrar-08` foi apagada do repositório em 03/12/2026: rodava DDL sem conferir ninguém e
 devolvia o `agenda_token`. Se ainda existir no Supabase, apagar lá também.
 

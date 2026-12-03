@@ -18,9 +18,18 @@ const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /* 50 s por consulta não é exagero: medido em 08/11/2026, o DataJud público leva de
    30 a 42 segundos para responder quando responde — o próprio Elasticsearch deles
    devolve `took: 30711` e `took: 41257`. Com os 8 s que eu havia posto, nenhuma
-   resposta chegava a tempo e o robô voltava com zero consultados. Entre uma resposta
-   e outra ele recusa com 429, e isso vem rápido: aí o recuo age. */
+   resposta chegava a tempo e o robô voltava com zero consultados.
+
+   E o 429 NÃO vem rápido (medido em 03/12/2026): é o Elasticsearch do CNJ recusando
+   por fila cheia (`es_rejected_execution_exception`), e a recusa leva de 12 a 21
+   segundos para chegar. A versão anterior insistia três vezes no mesmo processo, com
+   2 s e 4 s de pausa: um processo recusado comia a rodada inteira, e como a falha não
+   o tirava da frente da fila, abria a rodada seguinte também. Agora: uma tentativa por
+   processo por rodada, a fila ordenada pela última TENTATIVA (banco/89), e três
+   consultas de cada vez — o tempo é quase todo de espera pela resposta, e três
+   pedidos nossos não pesam numa fila que é do país inteiro. */
 const PRAZO_CHAMADA = 50000;   // por consulta ao DataJud
+const SIMULTANEAS = 3;         // consultas em andamento ao mesmo tempo
 /* 105 s, e não mais: quem manda a rodada é o pg_cron, pelo pg_net, e o comando da tarefa
    desiste de esperar em 120 000 ms. Com 130 s, o robô trabalhava e o chamador desligava
    antes de ouvir — o relatório se perdia no caminho. O teto não é o da plataforma (uns
@@ -78,11 +87,12 @@ Deno.serve(async (req) => {
   const { data: tribunais } = await db.from('tribunal').select('sigla, alias_datajud').eq('ativo', true);
   const alias = new Map((tribunais ?? []).map((t) => [t.sigla, t.alias_datajud]));
 
-  // Os mais desatualizados primeiro, para caber no tempo da execução.
+  // Os tentados há mais tempo primeiro; entre os nunca tentados, os mais desatualizados.
   const { data: processos, error } = await db
     .from('processo')
     .select('id, numero_cnj, tribunal_sigla, caso_id')
     .eq('monitorar', true)
+    .order('datajud_tentativa_em', { ascending: true, nullsFirst: true })
     .order('ultima_sync', { ascending: true, nullsFirst: true })
     .limit(lote);
 
@@ -98,52 +108,37 @@ Deno.serve(async (req) => {
     consultados: 0,
     naoEncontrados: 0,
     movimentacoesNovas: 0,
-    recuos: 0,
+    recusados: 0,   // 429: o CNJ recusou por fila cheia
     parou_por_tempo: false,
     segundos: 0,
     erros: [] as string[],
   };
 
-  for (const p of processos ?? []) {
-    /* Não começa um processo se não couber uma consulta inteira: a conferência é
-       antes de escolher, mas a consulta pode levar os 50 s do prazo. Sem esta
-       reserva, um processo começado em cima da hora estoura o teto do chamador —
-       foi assim que a rodada de 130 s acabou morta pela plataforma, em 546. */
-    if (Date.now() - comecou > PRAZO_RODADA - PRAZO_CHAMADA) { rel.parou_por_tempo = true; break; }
+  const fila = [...(processos ?? [])];
+  // deno-lint-ignore no-explicit-any
+  async function consultar(p: any) {
     const idx = alias.get(p.tribunal_sigla);
     if (!idx) {
       rel.erros.push(`${p.numero_cnj}: tribunal ${p.tribunal_sigla} sem índice no DataJud`);
-      continue;
+      return;
     }
+    // Marca a tentativa antes de perguntar: se o CNJ recusar, ou a função for cortada no
+    // meio, o processo vai para o fim da fila e não trava a próxima rodada.
+    await db.from('processo').update({ datajud_tentativa_em: new Date().toISOString() }).eq('id', p.id);
     try {
-      /* Duas defesas, e elas resolvem coisas diferentes.
-
-         Prazo por chamada: no Deno o fetch não tem prazo padrão, então um processo
+      /* Prazo por chamada: no Deno o fetch não tem prazo padrão, então um processo
          cuja resposta nunca volta segura o laço até a plataforma matar a função —
-         e quem é morto não devolve relatório. Travar não é falhar: o catch não pega.
-
-         Recuo no 429: a API pública do CNJ é uma fila compartilhada com o país e
-         vive cheia. Desistir do processo em 300 ms desperdiça a janela — quando a
-         brecha abre, ninguém está lá para usá-la. Então insiste no MESMO processo,
-         esperando 2 s e depois 4 s. Só no 429: repetir uma chamada que travou
-         custaria oito segundos por tentativa, e não vale. */
-      let r!: Response;
-      for (let tentativa = 1; tentativa <= 3; tentativa++) {
-        r = await fetch(`${BASE}/${idx}/_search`, {
-          method: 'POST',
-          headers: { Authorization: `APIKey ${chave}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ size: 1, query: { match: { numeroProcesso: p.numero_cnj } } }),
-          signal: AbortSignal.timeout(PRAZO_CHAMADA),
-        });
-        if (r.status !== 429) break;
-        if (tentativa === 3 || Date.now() - comecou > PRAZO_RODADA - PRAZO_CHAMADA) break;
-        rel.recuos++;
-        await espera(2000 * tentativa);   // 2 s, depois 4 s
-      }
+         e quem é morto não devolve relatório. Travar não é falhar: o catch não pega. */
+      const r = await fetch(`${BASE}/${idx}/_search`, {
+        method: 'POST',
+        headers: { Authorization: `APIKey ${chave}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ size: 1, query: { match: { numeroProcesso: p.numero_cnj } } }),
+        signal: AbortSignal.timeout(PRAZO_CHAMADA),
+      });
       if (!r.ok) {
+        if (r.status === 429) rel.recusados++;
         rel.erros.push(`${p.numero_cnj}: DataJud HTTP ${r.status}`);
-        await espera(300);
-        continue;
+        return;
       }
 
       const j = await r.json();
@@ -153,8 +148,7 @@ Deno.serve(async (req) => {
       if (!src) {
         rel.naoEncontrados++;
         await db.from('processo').update({ ultima_sync: new Date().toISOString() }).eq('id', p.id);
-        await espera(200);
-        continue;
+        return;
       }
 
       const novas = (src.movimentos ?? []).map((m: Record<string, unknown>) => ({
@@ -185,12 +179,24 @@ Deno.serve(async (req) => {
         data_ajuizamento: soData(src.dataAjuizamento),
         ultima_sync: new Date().toISOString(),
       }).eq('id', p.id);
-
-      await espera(200);   // gentileza com a API pública
     } catch (err) {
       rel.erros.push(`${p.numero_cnj}: ${(err as Error).message}`);
     }
   }
+
+  /* Três trabalhadores puxando da mesma fila. Nenhum começa um processo se não couber
+     uma consulta inteira: a conferência é antes de escolher, mas a consulta pode levar
+     os 50 s do prazo. Sem esta reserva, um processo começado em cima da hora estoura o
+     teto do chamador — foi assim que a rodada de 130 s acabou morta pela plataforma. */
+  async function trabalhador() {
+    while (fila.length) {
+      if (Date.now() - comecou > PRAZO_RODADA - PRAZO_CHAMADA) { rel.parou_por_tempo = true; return; }
+      const p = fila.shift();
+      await consultar(p);
+      await espera(200);   // gentileza com a API pública
+    }
+  }
+  await Promise.all(Array.from({ length: SIMULTANEAS }, trabalhador));
 
   rel.segundos = Math.round((Date.now() - comecou) / 1000);
   return new Response(JSON.stringify(rel, null, 2), {
