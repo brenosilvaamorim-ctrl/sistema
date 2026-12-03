@@ -11,6 +11,7 @@ para que ele não dependa de nenhuma sessão de trabalho nem da memória de ning
   e buckets de arquivos. É o documento de referência: se precisar reconstruir o banco do
   zero, é por ele que se começa. **Não contém nenhum dado de cliente, nenhuma senha,
   nenhuma chave.**
+- **`retrato.sql`** — a consulta que gera o `estrutura-atual.sql`. Só lê; não grava nada.
 - **`24_consulta_lead.sql`, `25_projetos.sql`, …** — as mudanças feitas depois do retrato,
   numeradas na ordem em que foram aplicadas.
 
@@ -24,8 +25,10 @@ foram aplicados e não dependem um do outro; ficam com o nome que têm, porque j
 citados assim em commits e na memória. Antes de criar o próximo, confira o último número
 com `ls banco | tail` depois de puxar a `main`.
 
-**O retrato está velho.** O `estrutura-atual.sql` é de setembro de 2026; tudo dali em diante
-está só nos arquivos numerados. Para refazê-lo, extraia de novo do catálogo do Supabase.
+**Como refazer o retrato.** Rode `retrato.sql` no SQL Editor (ele só lê o catálogo; o aviso de
+"cria tabela sem RLS" é alarme falso — o texto "create table" está dentro da resposta). Ele
+devolve uma linha com o arquivo inteiro: substitua o `estrutura-atual.sql` por ela. Refeito em
+03/12/2026, com tudo até o `87_…`.
 
 ## Regra para mudanças futuras
 
