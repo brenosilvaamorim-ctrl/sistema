@@ -64,6 +64,6 @@ where not exists (
   select 1 from public.ficha_modelo m
   where m.escritorio_id = e.id and m.nome = 'Triagem WhatsApp — Previdenciário');
 
--- Conferência: deve sair uma linha por escritório, com 5 seções.
+-- Conferência: o modelo novo aparece ao lado do de PAD, com 6 seções (aplicado em 03/12/2026).
 select nome, area, ativo, jsonb_array_length(estrutura) as secoes
   from public.ficha_modelo where nome like 'Triagem WhatsApp%' order by ordem;
