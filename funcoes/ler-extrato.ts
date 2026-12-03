@@ -34,6 +34,10 @@ FATURA DE CARTÃO
 - Compra parcelada: transcreva a descrição como está, inclusive o "03/10", e preencha
   "parcela" e "total_parcelas" quando o documento os mostrar.
 - Em "documento.total_fatura" ponha o total a pagar, se estiver escrito.
+- Fatura com mais de um cartão (titular e adicionais): as compras vêm em blocos, cada um sob
+  um cabeçalho como "Cartão final 1234" ou "BRENO S AMORIM - 5555 XXXX XXXX 1234". Em cada
+  linha ponha em "cartao_final" os 4 últimos dígitos do cartão do bloco em que ela aparece.
+  Se o documento não separa por cartão, ou o bloco não mostra o número, deixe "".
 
 CLASSIFICAÇÃO
 - Em "categoria_sugerida" use APENAS um dos nomes da lista que vier na mensagem do usuário.
@@ -44,7 +48,7 @@ Responda APENAS com JSON, sem comentário e sem cerca de código:
 {"documento":{"tipo":"extrato|fatura","banco":"","conta":"","periodo_inicio":"","periodo_fim":"",
   "saldo_final":0,"total_fatura":0,"vencimento":""},
  "lancamentos":[{"data":"","descricao":"","valor":0,"tipo":"entrada|saida",
-  "categoria_sugerida":"","parcela":null,"total_parcelas":null}],
+  "categoria_sugerida":"","parcela":null,"total_parcelas":null,"cartao_final":""}],
  "observacao":"o que ficou ilegível, duvidoso ou fora do padrão"}`;
 
 Deno.serve(async (req) => {
@@ -99,6 +103,8 @@ Deno.serve(async (req) => {
       categoria_sugerida: String(l?.categoria_sugerida ?? '').trim(),
       parcela: Number.isFinite(Number(l?.parcela)) ? Number(l.parcela) : null,
       total_parcelas: Number.isFinite(Number(l?.total_parcelas)) ? Number(l.total_parcelas) : null,
+      // só os 4 dígitos; qualquer outra coisa vira vazio, para não gravar texto inventado
+      cartao_final: /^\d{4}$/.test(String(l?.cartao_final ?? '').trim()) ? String(l.cartao_final).trim() : null,
     }))
     .filter((l: any) => l.data && l.valor && l.descricao);
 
