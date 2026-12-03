@@ -6302,7 +6302,7 @@ window.relatorioFinanceiroPdf = async () => {
   const { de, ate } = periodo();
   if (!LANC.length || !CLI2.length) {   // vindo da tela de Métricas: carrega o que o Financeiro carregaria
     const [lc, cl, nf, pa] = await Promise.all([
-      sb.from('lancamento').select('*,categoria:categoria_id(nome),cliente:cliente_id(nome)').order('vencimento'),
+      todasAsLinhas(() => sb.from('lancamento').select('*,categoria:categoria_id(nome),cliente:cliente_id(nome)').order('vencimento')),
       sb.from('cliente').select('id,nome').order('nome'),
       sb.from('nota_fiscal').select('id,lancamento_id,numero_nfse,situacao').not('lancamento_id','is',null).in('situacao',['rascunho','enviando','emitida']),
       sb.from('parceiro').select('id,nome,escritorio,razao_social,cnpj,oab,uf_oab,percentual_padrao,ativo').order('nome') ]);
@@ -6318,8 +6318,8 @@ window.relatorioPlanilhaGeral = async () => {
                    'lancamento','honorario','interacao','lead','minuta','tese','precedente','projeto','projeto_nota'];
   const abas = [];
   for (const t of tabelas) {
-    const { data, error } = await sb.from(t).select('*').limit(50000);
-    if (!error) abas.push([t, data || []]);
+    const r = await lerTabelaInteira(t);   /* de mil em mil; o .limit(50000) parava em 1000 */
+    if (!r.erro) abas.push([t, r.linhas]);
   }
   await baixarPlanilha(abas, 'sistema-' + hoje() + '.xlsx');
   if (st) { st.style.color='var(--good)'; st.textContent = 'planilha baixada ✓'; }
@@ -8405,9 +8405,23 @@ function linhaLanc(l, aberto){
         : NF_LANC[l.id] ? ` <a class="pill warn" style="text-decoration:none" href="#/notas" title="há ${NF_LANC[l.id].situacao==='rascunho'?'um rascunho de nota':'uma nota sem resposta do governo'}">${NF_LANC[l.id].situacao==='rascunho'?'rascunho de NF':'NF pendente'}</a>`
         : ` <a class="btn" style="text-decoration:none" href="#/notas?lanc=${l.id}" title="emitir NFS-e deste recebimento">Nota</a>`) : (l.nota_fiscal_id ? ' <span class="pill cin" title="lançado ao emitir a nota com parceria">repasse</span>' : '')}`}</td></tr>`;
 }
+/* Lê todas as linhas de uma consulta, de mil em mil. O servidor corta cada resposta em 1000
+   linhas sem dar erro: passado esse número de lançamentos, o Financeiro perderia os mais novos
+   (a ordem é por vencimento) e os Cenários perderiam linhas ao acaso — caixa, histórico e
+   Fechamento do mês errados sem aviso. `monta` devolve a consulta já com filtro e ordem; o id
+   entra como desempate para a paginação não pular nem repetir linha. */
+async function todasAsLinhas(monta) {
+  const out = [];
+  for (let de = 0; ; de += 1000) {
+    const r = await monta().order('id').range(de, de + 999);
+    if (r.error) return { data: out, error: r.error };
+    out.push(...(r.data || []));
+    if (!r.data || r.data.length < 1000) return { data: out, error: null };
+  }
+}
 async function telaFinanceiro(){
   const [lc, ct, cl, nf, pa, pfc] = await Promise.all([
-    sb.from('lancamento').select('*,categoria:categoria_id(nome),cliente:cliente_id(nome)').order('vencimento'),
+    todasAsLinhas(() => sb.from('lancamento').select('*,categoria:categoria_id(nome),cliente:cliente_id(nome)').order('vencimento')),
     sb.from('categoria_financeira').select('id,nome,tipo').order('nome'),
     sb.from('cliente').select('id,nome').order('nome'),
     sb.from('nota_fiscal').select('id,lancamento_id,numero_nfse,situacao').not('lancamento_id','is',null).in('situacao',['rascunho','enviando','emitida']),
@@ -18478,6 +18492,10 @@ const cenEhRetirada = l => l.tipo === 'saida' && (/^retirada/i.test(l.descricao 
 const cenPiso = (p, ym) => (Number(p.piso3) && ym >= (p.piso3_desde || '9999')) ? Number(p.piso3)
   : (Number(p.piso2) && ym >= (p.piso2_desde || '9999')) ? Number(p.piso2) : Number(p.piso) || 0;
 function cenFechamento(L, pref){
+  /* Lançamento cancelado não entra em nada. Os Cenários já filtravam antes de chamar; o
+     Financeiro passava a lista inteira, e o cancelado do mês aparecia em "ainda devem entrar/sair"
+     — o mesmo mês fechava num valor no Financeiro e noutro nos Cenários. */
+  L = L.filter(l => !/cancel/.test(l.situacao || ''));
   const p = Object.assign({}, CEN_PADRAO, pref || {}), desde = p.caixa_desde || CEN_DESDE, H = hoje();
   const mes = H.slice(0, 7), ant = cenMesMais(mes, -1);
   const pagos = L.filter(l => l.situacao === 'pago' && l.pagamento);
@@ -18527,19 +18545,29 @@ function cenFechamentoCard(F){
       <label class="nfc"><span class="sub">Transferi para a PF (R$)</span>
         <input type="number" step="0.01" id="ret-valor" value="${F.retirar > 0 ? Math.min(F.retirar, Math.max(0, F.caixa)).toFixed(2) : ''}" style="width:130px"></label>
       <label class="nfc"><span class="sub">Em</span><input type="date" id="ret-data" value="${hoje()}"></label>
-      <button class="btn ok" onclick="cenRetirar()">Registrar retirada</button>
+      <button class="btn ok" onclick="cenRetirar(this)">Registrar retirada</button>
       <span class="sub" id="ret-st" style="margin:0">Uma transferência por mês, da PJ para a PF; registre aqui para o caixa ficar certo.</span></div>
   </div>`;
 }
-window.cenRetirar = async () => {
+/* O botão trava enquanto grava: um clique duplo gravava duas "Retirada para a PF", e o caixa e o
+   "já retirado" do mês ficavam errados. Se a categoria não for encontrada, avisa e não grava: sem
+   ela a retirada ainda é reconhecida pela descrição, mas o erro de leitura não deve passar calado. */
+let cenRetirando = false;
+window.cenRetirar = async (botao) => {
+  if (cenRetirando) return;
   const v = Number(document.getElementById('ret-valor')?.value), d = document.getElementById('ret-data')?.value || hoje();
   const st = document.getElementById('ret-st');
-  if (!(v > 0)) { st.style.color = 'var(--crit)'; st.textContent = 'informe o valor transferido'; return; }
+  const falha = msg => { st.style.color = 'var(--crit)'; st.textContent = msg; cenRetirando = false; if (botao) botao.disabled = false; };
+  if (!(v > 0)) return falha('informe o valor transferido');
+  cenRetirando = true; if (botao) botao.disabled = true;
+  st.style.color = 'var(--i3)'; st.textContent = 'gravando…';
   if (!ESC_ID) { const { data } = await sb.from('escritorio').select('id').limit(1).single(); ESC_ID = data?.id; }
-  const cat = (await sb.from('categoria_financeira').select('id').eq('tipo', 'saida').ilike('nome', 'retirada%').limit(1).maybeSingle()).data;
+  const c = await sb.from('categoria_financeira').select('id').eq('tipo', 'saida').ilike('nome', 'retirada%').limit(1).maybeSingle();
+  if (c.error) return falha('não consegui ler a categoria: ' + c.error.message);
   const { error } = await sb.from('lancamento').insert({ escritorio_id: ESC_ID, tipo: 'saida', descricao: 'Retirada para a PF', valor: v,
-    vencimento: d, pagamento: d, situacao: 'pago', categoria_id: cat?.id || null });
-  if (error) { st.style.color = 'var(--crit)'; st.textContent = 'erro: ' + error.message; return; }
+    vencimento: d, pagamento: d, situacao: 'pago', categoria_id: c.data?.id || null });
+  if (error) return falha('erro: ' + error.message);
+  cenRetirando = false;
   location.hash.startsWith('#/cenarios') ? telaCenarios() : telaFinanceiro();
 };
 function cenDados(L){
@@ -18662,7 +18690,7 @@ const cenLeg = itens => `<div style="display:flex;gap:14px;flex-wrap:wrap;paddin
 async function telaCenarios(){
   app.innerHTML = menu('cenarios') + '<main><h1>Cenários</h1><p class="meta">Lendo o Financeiro…</p></main>' + rodape();
   const [lc, pf, pi] = await Promise.all([
-    sb.from('lancamento').select('tipo,valor,vencimento,pagamento,situacao,descricao,nota_fiscal_id,parceiro_id,percentual_parceiro,cliente_id,categoria:categoria_id(nome)'),
+    todasAsLinhas(() => sb.from('lancamento').select('id,tipo,valor,vencimento,pagamento,situacao,descricao,nota_fiscal_id,parceiro_id,percentual_parceiro,cliente_id,categoria:categoria_id(nome)')),
     sb.from('preferencia').select('valor').eq('chave', 'cenarios').maybeSingle(),
     sb.from('plano_investimento').select('*').maybeSingle(),
   ]);
@@ -19182,21 +19210,39 @@ window.baixarCopia = async nome => {
   if (st) st.textContent = '';
   window.open(data.signedUrl, '_blank');
 };
+/* Lista de reserva: a de verdade vem do banco (tabelas_do_backup, banco/85), para que toda
+   tabela nova entre na cópia sem ninguém lembrar de acrescentá-la aqui. */
 const TABELAS_BACKUP = ['escritorio','usuario','cliente','caso','processo','parte','prazo',
   'movimentacao','intimacao','evento','lancamento','honorario','interacao','lead','documento',
   'tese','tese_candidata','precedente','minuta','informativo_rascunho','preferencia',
-  'area_atuacao','origem_captacao','categoria_financeira','projeto','projeto_nota'];
+  'area_atuacao','origem_captacao','categoria_financeira','projeto','projeto_nota',
+  'nota_fiscal','parceiro','parceria','delegacao','fato','ficha'];
+/* De mil em mil: o servidor corta cada resposta em 1000 linhas, e o .limit(50000) de antes
+   entregava uma cópia cortada dizendo "N registros salvos". */
+async function lerTabelaInteira(t) {
+  const out = [];
+  let porId = true;
+  for (let de = 0; ; de += 1000) {
+    let r = await (porId ? sb.from(t).select('*').order('id') : sb.from(t).select('*')).range(de, de + 999);
+    if (r.error && porId && de === 0) { porId = false; r = await sb.from(t).select('*').range(de, de + 999); }
+    if (r.error) return { erro: r.error.message, linhas: out };
+    out.push(...(r.data || []));
+    if (!r.data || r.data.length < 1000) return { linhas: out };
+  }
+}
 window.baixarBackup = async () => {
   registrarAcao('baixou', 'backup', 'cópia completa baixada pela tela');
   const st = document.getElementById('bk-st');
   st.style.color = 'var(--i3)';
   const pacote = { gerado_em: new Date().toISOString(), sistema: ESC_NOME, tabelas: {} };
   const falhas = [];
-  for (const t of TABELAS_BACKUP) {
+  const lista = await sb.rpc('tabelas_do_backup');
+  const tabelas = !lista.error && lista.data?.length ? lista.data : TABELAS_BACKUP;
+  for (const t of tabelas) {
     st.textContent = 'lendo ' + t + '…';
-    const { data, error } = await sb.from(t).select('*').limit(50000);
-    if (error) { falhas.push(t + ' (' + error.message + ')'); continue; }
-    pacote.tabelas[t] = data || [];
+    const r = await lerTabelaInteira(t);
+    if (r.erro) { falhas.push(t + ' (' + r.erro + ')'); continue; }
+    pacote.tabelas[t] = r.linhas;
   }
   const total = Object.values(pacote.tabelas).reduce((n, a) => n + a.length, 0);
   pacote.total_registros = total;

@@ -4,8 +4,25 @@
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
-const TABELAS = ['cliente','caso','processo','prazo','movimentacao','intimacao',
-                 'lancamento','interacao','evento','honorario'];
+// A cópia que vai por e-mail é a do escritório: o que se precisa para reconstruir a carteira
+// e o dinheiro. O retrato completo, com tudo, é o JSON diário no Storage (backup-diario).
+const TABELAS = ['cliente','caso','processo','parte','prazo','movimentacao','intimacao',
+                 'lancamento','honorario','nota_fiscal','parceiro','delegacao',
+                 'interacao','evento','lead','fato','caso_documento'];
+
+/* De mil em mil: o PostgREST corta cada resposta no teto do projeto (1000 por padrão), e o
+   `.limit(50000)` de antes não passava disso — movimentacao chegava cortada sem aviso. */
+async function lerTudo(db: any, t: string): Promise<{ linhas: Record<string, unknown>[]; total: number | null; erro?: string }> {
+  const { count } = await db.from(t).select('*', { count: 'exact', head: true });
+  const linhas: Record<string, unknown>[] = [];
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await db.from(t).select('*').order('id').range(de, de + 999);
+    if (error) return { linhas, total: count ?? null, erro: error.message };
+    linhas.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  return { linhas, total: count ?? null };
+}
 
 function csv(linhas: Record<string, unknown>[]): string {
   if (!linhas.length) return '';
@@ -64,10 +81,10 @@ Deno.serve(async (req) => {
   const resumo: string[] = [];
 
   for (const t of TABELAS) {
-    const { data, error } = await db.from(t).select('*').limit(50000);
-    if (error) { resumo.push(`${t}: ERRO — ${error.message}`); continue; }
-    const linhas = data ?? [];
-    resumo.push(`${t}: ${linhas.length} registro(s)`);
+    const { linhas, total, erro } = await lerTudo(db, t);
+    if (erro) { resumo.push(`${t}: ERRO — ${erro}`); continue; }
+    resumo.push(`${t}: ${linhas.length} registro(s)` +
+      (total !== null && total !== linhas.length ? ` — INCOMPLETA, o banco tem ${total}` : ''));
     if (linhas.length) anexos.push({ filename: `${hoje}-${t}.csv`, content: b64(csv(linhas)) });
   }
 
