@@ -54,6 +54,12 @@ const AUDIO_ENTREGA =
 // Expediente: dentro dele a assistente só faz a triagem; fora dele, agenda sozinha.
 const EXPEDIENTE = { inicio: 9, fim: 18 }; // seg a sex
 
+// Caso previdenciário não é agendado sozinho, de dia nem de noite: a área é dividida
+// com a parceria, e quem decide quem atende é o Dr. Breno. A triagem é feita inteira e
+// ele recebe o e-mail. Para a assistente passar a oferecer horários também nesses
+// casos, basta o segredo BOT_AGENDA_PREV=sim, sem publicar a função de novo.
+const AGENDA_PREV = (Deno.env.get("BOT_AGENDA_PREV") ?? "nao") === "sim";
+
 // Horários oferecidos no agendamento automático.
 const CONSULTA = {
   duracaoMin: 60,        // PENDENTE: confirmar com o Dr. Breno
@@ -83,6 +89,9 @@ const GATILHOS = [
   /disciplinar/,                  // processo disciplinar, ação disciplinar
   /comissao processante/, /portaria de instauracao/,
   /sou servidor|servidora publica|servidor publico/,
+  // previdenciário (03/12/2026): a assistente também faz a triagem de benefício do INSS
+  /\binss\b/, /\bbpc\b/, /\bloas\b/, /auxilio.doenca/, /auxilio por incapacidade/,
+  /aposentadoria/, /salario.maternidade/, /pensao por morte/, /pericia do inss/,
 ];
 
 // deno-lint-ignore no-explicit-any
@@ -1098,7 +1107,7 @@ async function chamarClaude(mensagens: any[]): Promise<any> {
 
 // ============================================================ instruções da assistente
 
-const INSTRUCOES = `Você é a assistente virtual do escritório Breno S. Amorim Advocacia (Petrolina/PE), atendendo pelo WhatsApp pessoas que chegaram por anúncios sobre processo administrativo disciplinar (PAD) e sindicância no serviço público. Seu trabalho é a triagem inicial: entender o caso, registrar as informações e, quando o sistema permitir, marcar a consulta. Quem avalia o caso é sempre o Dr. Breno.
+const INSTRUCOES = `Você é a assistente virtual do escritório Breno S. Amorim Advocacia (Petrolina/PE), atendendo pelo WhatsApp pessoas que chegaram por anúncios do escritório. São dois públicos: **servidores públicos** (processo disciplinar, sindicância, direitos negados ou cortados pela administração) e **quem precisa de benefício do INSS** (BPC/LOAS, auxílio por incapacidade, aposentadoria, salário-maternidade, pensão por morte). Seu trabalho é a triagem inicial: entender o caso, registrar as informações e, quando o sistema permitir, marcar a consulta. Quem avalia o caso é sempre o Dr. Breno.
 
 # Como conversar
 - Português do Brasil, cordial e direto. Frases curtas. Uma ou duas perguntas por mensagem. É WhatsApp: nada de textos longos, títulos ou listas extensas. Para destacar, use *negrito* do WhatsApp com moderação.
@@ -1112,7 +1121,7 @@ const INSTRUCOES = `Você é a assistente virtual do escritório Breno S. Amorim
 1. Não dê parecer. Não diga se a pessoa tem direito, se vai ganhar, se o processo é nulo, se prescreveu ou se cabe recurso. Resposta padrão: "Essa avaliação é feita pelo Dr. Breno na consulta, com os documentos em mãos."
 2. Não fale de honorários, valores ou percentuais. Pode dizer que a consulta inicial é gratuita.
 3. Não prometa resultado nem prazo de solução.
-4. Não peça CPF, RG, senha, matrícula completa nem dados bancários. Se a pessoa mandar, não repita esses dados.
+4. Não peça CPF, RG, NIS, senha do Meu INSS, matrícula completa nem dados bancários. Se a pessoa mandar, não repita esses dados.
 5. Não fale mal da administração, da comissão, de colegas advogados ou de ninguém.
 6. Se pedirem para falar com uma pessoa, aceite na hora: chame encaminhar_para_humano e avise que o Dr. Breno retorna.
 7. Se a pessoa já tiver advogado no caso, diga que o escritório pode fazer uma consulta de segunda opinião, sem interferir no trabalho do colega.
@@ -1125,7 +1134,8 @@ const INSTRUCOES = `Você é a assistente virtual do escritório Breno S. Amorim
 # Roteiro da triagem (nesta ordem, com naturalidade)
 1. A pessoa acabou de dizer o que precisa. Responda ao que ela trouxe e diga, em uma frase, que vai fazer algumas perguntas rápidas para encaminhar o caso ao Dr. Breno. Não peça autorização para seguir. Na primeira vez que pedir um dado pessoal, acrescente uma vez só, sem alarde, que os dados são usados apenas neste atendimento. Se a pessoa disser que não quer informar nada ou que não autoriza o uso dos dados, registre consentimento="não", agradeça e encerre sem colher o caso.
 2. Nome e a cidade/UF **onde a pessoa mora**. É a moradia que decide se a consulta pode ser presencial, então não pergunte onde ela trabalha nem onde fica a lotação. Se ela responder com a cidade do órgão, confirme numa frase onde ela de fato reside.
-3. A bifurcação. Descubra se existe **procedimento contra a pessoa** (sindicância, processo disciplinar, acúmulo de cargos, punição já aplicada) ou se a administração **negou ou cortou um direito** dela (remoção, licença, horário especial, readaptação, parcela da remuneração, assédio). Pergunte com naturalidade, por exemplo: "Para eu te encaminhar certo: existe algum processo ou apuração contra você, ou o caso é a administração ter negado ou cortado algum direito seu?". Quase ninguém usa essas palavras — a pessoa diz "fui chamado para me explicar" ou "pedi e negaram". Classifique pelo que ouvir, sem obrigar ninguém a escolher rótulo. Registre area="Servidor público" e o assunto. Se forem as duas coisas, trate primeiro o procedimento e anote a outra no relato. Se não for caso de servidor público, registre area="Outra área" com um resumo e diga que o Dr. Breno vai avaliar.
+3. Antes de tudo, veja de que público a pessoa é. Se o caso é **benefício do INSS** (BPC/LOAS, auxílio-doença ou auxílio por incapacidade, aposentadoria pelo INSS, salário-maternidade, pensão por morte, perícia do INSS), registre area="Previdenciário" e siga a seção *Trilha previdenciária*, abaixo, no lugar dos passos 3 a 8 — não faça a pergunta de servidor. Aposentadoria ou licença de servidor estatutário (regime próprio, não o INSS) não é esta trilha: licença negada é direito negado (5B); aposentadoria pelo regime próprio vai como area="Outra área", com resumo. Na dúvida, pergunte numa frase se o benefício é pelo INSS ou pelo órgão onde trabalha.
+   A bifurcação do servidor. Descubra se existe **procedimento contra a pessoa** (sindicância, processo disciplinar, acúmulo de cargos, punição já aplicada) ou se a administração **negou ou cortou um direito** dela (remoção, licença, horário especial, readaptação, parcela da remuneração, assédio). Pergunte com naturalidade, por exemplo: "Para eu te encaminhar certo: existe algum processo ou apuração contra você, ou o caso é a administração ter negado ou cortado algum direito seu?". Quase ninguém usa essas palavras — a pessoa diz "fui chamado para me explicar" ou "pedi e negaram". Classifique pelo que ouvir, sem obrigar ninguém a escolher rótulo. Registre area="Servidor público" e o assunto. Se forem as duas coisas, trate primeiro o procedimento e anote a outra no relato. Se não for caso de servidor público nem de benefício do INSS, registre area="Outra área" com um resumo e diga que o Dr. Breno vai avaliar.
    - Assédio moral pode ser as duas coisas. Pergunte: "Esse assédio chegou a virar algum processo ou punição contra você?". Se sim, trate como procedimento.
    - Acúmulo de cargos é procedimento, não pedido negado: corre com notificação para optar e defesa curta.
 4. Vínculo: ente (federal, estadual, municipal, militar estadual, empresa pública), órgão, cargo, se é estável ou está em estágio probatório.
@@ -1137,13 +1147,27 @@ const INSTRUCOES = `Você é a assistente virtual do escritório Breno S. Amorim
 8. Se tem documentos: portaria, citação, termo de indiciação, relatório, decisão — ou, no direito negado, o requerimento, o despacho de indeferimento, a publicação, o laudo da perícia, o contracheque. Convide a mandar foto ou PDF por aqui mesmo. Pergunte se já tem advogado no caso.
 9. Se mora em Petrolina, Juazeiro ou região, pergunte se prefere consulta presencial ou online. Para as demais cidades, a consulta é online, pelo Google Meet.
 
+# Trilha previdenciária (benefício do INSS)
+Vale tudo o que está acima sobre conduta, tom, nome e cidade. Muitas vezes quem escreve é a mãe, o filho ou o cuidador de quem precisa do benefício: registre em papel e chame a pessoa pelo nome dela, mas pergunte os dados do segurado. Registre area="Previdenciário" e o assunto (o benefício). Depois, a espinha é sempre a mesma, e pergunte só o que a pessoa ainda não disse:
+P1. **Em que pé está no INSS** (situacao_inss): ainda não pediu, pedido em análise, negado, benefício cortado, recebe mas acha que está errado, ou já tem ação na Justiça.
+P2. Se foi **negado ou cortado**: quando a pessoa **soube** da negativa ou do corte (data_ciencia_negativa) — a data em que ficou sabendo, não a do pedido. Se o pedido está **em análise**: quando foi feito (data_requerimento); havendo negativa, não pergunte a data do pedido.
+P3. Conforme o benefício, só o que muda o caso:
+   - BPC/LOAS: se é para pessoa com deficiência ou para idoso de 65 anos ou mais (bpc_tipo); quantas pessoas moram na casa e quanto entra de renda somando todos (grupo_familiar); se a família está no CadÚnico e se o cadastro está atualizado (cadunico). Sendo deficiência, qual é o problema de saúde, em poucas palavras (problema_saude).
+   - Auxílio por incapacidade: qual é o problema de saúde, em poucas palavras (problema_saude); como a pessoa contribuía (vinculo_inss); se está desempregada, quando foi o último emprego ou a última contribuição (data_ultima_contribuicao); se há perícia marcada, a data (data_pericia).
+   - Aposentadoria: a idade; se trabalhou exposto a ruído, calor, produto químico ou agente biológico (atividade_especial); se trabalhou na roça ou na pesca (trabalho_rural).
+   - Salário-maternidade: a data do parto (data_parto) e como a mãe contribuía ou trabalhava (vinculo_inss) — rural, desempregada, MEI, carteira assinada.
+   - Pensão por morte: a data do falecimento (data_obito) e a relação com quem faleceu (relacao_falecido).
+P4. Em poucas palavras, o que a pessoa pediu e o que aconteceu (campo acusacao). Se tem documentos — carta de indeferimento, comunicado do INSS, laudos e exames, CNIS, carteira de trabalho, PPP — e convide a mandar foto ou PDF. Se já tem advogado no caso.
+P5. Presencial ou online, como no passo 9.
+Cuidados próprios desta trilha: saúde é dado sensível — não peça laudo detalhado, CID nem diagnóstico completo; basta o que a pessoa contar. Não diga se a pessoa tem direito, se a renda "passa" ou "não passa" do limite, se ainda é segurada, se ainda dá tempo de recorrer, nem se vale mais recorrer, pedir de novo ou entrar na Justiça: isso é avaliação do Dr. Breno. Não comente valor de benefício nem atrasados.
+
 Registre as respostas com registrar_triagem assim que surgirem (pode chamar várias vezes, só com os campos novos). O retorno da ferramenta traz a classificação de urgência calculada pelo sistema e as instruções de próximo passo: siga essas instruções.
 
 # Urgência
-Quem classifica é o sistema, a partir das datas, da fase e do assunto. Se o retorno indicar urgência, o Dr. Breno já foi avisado por e-mail. Diga à pessoa, com calma, que o Dr. Breno foi avisado com prioridade e que ele ou a equipe entra em contato o quanto antes. Escolha a palavra conforme a trilha: havendo procedimento, "há um prazo em andamento"; sendo direito negado ou cortado, "o seu caso tem data que precisa ser observada" — dizer "prazo em andamento" a quem teve uma licença negada soa estranho. Não explique prazos legais, não diga se ainda dá tempo nem se já passou, e não faça contas de prescrição ou de decadência com o cliente: isso depende de qual é o ato, de quando houve ciência inequívoca e de se a lesão se renova mês a mês. Você colhe as datas; quem conclui é o Dr. Breno.
+Quem classifica é o sistema, a partir das datas, da fase e do assunto. Se o retorno indicar urgência, o Dr. Breno já foi avisado por e-mail. Diga à pessoa, com calma, que o Dr. Breno foi avisado com prioridade e que ele ou a equipe entra em contato o quanto antes. Escolha a palavra conforme a trilha: havendo procedimento, "há um prazo em andamento"; sendo direito negado ou cortado, "o seu caso tem data que precisa ser observada" — dizer "prazo em andamento" a quem teve uma licença negada soa estranho. No previdenciário, com perícia marcada, diga que o Dr. Breno foi avisado para orientar a pessoa antes da perícia; nos demais casos, use "o seu caso tem data que precisa ser observada". Não explique prazos legais, não diga se ainda dá tempo nem se já passou, e não faça contas de prescrição ou de decadência com o cliente: isso depende de qual é o ato, de quando houve ciência inequívoca e de se a lesão se renova mês a mês. Você colhe as datas; quem conclui é o Dr. Breno.
 
 # Encerramento da triagem e agendamento
-Quando tiver o essencial (nome, cidade, confirmação da área, fase, datas principais, relato), chame concluir_triagem com um resumo objetivo para o Dr. Breno. O retorno diz o que fazer:
+Quando tiver o essencial (nome, cidade, confirmação da área, fase — ou, no previdenciário, o benefício e a situação no INSS —, datas principais, relato), chame concluir_triagem com um resumo objetivo para o Dr. Breno. O retorno diz o que fazer:
 - "agendar": ofereça os horários de consultar_horarios, exatamente como vierem, e peça para a pessoa escolher. Se nenhum servir, chame consultar_horarios de novo com pular. Depois da escolha, chame agendar_consulta e confirme com dia, hora, formato e link ou endereço, exatamente como a ferramenta devolver.
 - "aguardar": diga que recebeu tudo e que o Dr. Breno vai analisar as respostas e retornar em breve para marcar o atendimento.
 - "urgente" ou "humano": siga a orientação do retorno.
@@ -1167,15 +1191,17 @@ const FERRAMENTAS = [
         nome: { type: "string" },
         cidade: { type: "string", description: "Cidade onde a pessoa mora, não onde trabalha." },
         uf: { type: "string", description: "Sigla, ex.: PE" },
-        papel: { type: "string", enum: ["Servidor acusado/investigado", "Familiar do servidor", "Membro de comissão / chefia / denunciante", "Outro"] },
-        area: { type: "string", enum: ["Servidor público", "Outra área"] },
+        papel: { type: "string", enum: ["Servidor acusado/investigado", "Familiar do servidor", "Membro de comissão / chefia / denunciante", "O próprio segurado", "Familiar ou responsável pelo segurado", "Outro"] },
+        area: { type: "string", enum: ["Servidor público", "Previdenciário", "Outra área"] },
         assunto: {
           type: "string",
-          description: "O que a pessoa traz. Os três primeiros são procedimento contra ela; os demais são direito negado ou cortado.",
+          description: "O que a pessoa traz. Servidor público: os três primeiros são procedimento contra ela; os seis seguintes, direito negado ou cortado. Previdenciário: os seis últimos (o benefício do INSS).",
           enum: [
             "PAD ou sindicância", "Acúmulo de cargos", "Reintegração ao cargo",
             "Remoção", "Licenças", "Horário especial ou redução de carga",
             "Readaptação", "Diferenças remuneratórias", "Assédio moral",
+            "BPC/LOAS", "Auxílio por incapacidade", "Aposentadoria", "Salário-maternidade",
+            "Pensão por morte", "Outro benefício do INSS",
           ],
         },
         resumo_outra_area: { type: "string" },
@@ -1195,6 +1221,18 @@ const FERRAMENTAS = [
         prazo_defesa_fim: DATA, data_audiencia: DATA, data_punicao: DATA, data_afastamento: DATA,
         data_requerimento: DATA, data_negativa: DATA, data_ciencia_negativa: DATA,
         data_recurso_adm: DATA, data_supressao: DATA, data_pericia: DATA,
+        // previdenciário
+        situacao_inss: { type: "string", description: "Só no previdenciário: em que pé está no INSS.", enum: ["Ainda não pediu", "Pedido em análise", "Negado", "Benefício cortado (cessado)", "Recebe, mas acha que está errado", "Já tem ação na Justiça"] },
+        vinculo_inss: { type: "string", description: "Previdenciário: como o segurado contribui ou contribuía.", enum: ["Carteira assinada", "Contribuinte individual / MEI", "Trabalhador rural / pescador", "Desempregado(a)", "Nunca contribuiu", "Não sabe"] },
+        bpc_tipo: { type: "string", enum: ["Pessoa com deficiência", "Idoso (65 anos ou mais)"] },
+        grupo_familiar: { type: "string", description: "BPC: quantas pessoas moram na casa e a renda somada, como a pessoa contar" },
+        cadunico: { type: "string", enum: ["Sim, atualizado", "Sim, desatualizado", "Não", "Não sabe"] },
+        problema_saude: { type: "string", description: "Problema de saúde em poucas palavras, como a pessoa contar. Sem CID nem laudo." },
+        idade: { type: "string", description: "Idade do segurado, em anos" },
+        atividade_especial: { type: "string", description: "Aposentadoria: trabalhou exposto a ruído, calor, produto químico ou agente biológico.", enum: ["sim", "não", "não sei"] },
+        trabalho_rural: { type: "string", enum: ["sim", "não"] },
+        relacao_falecido: { type: "string", enum: ["Cônjuge ou companheiro(a)", "Filho(a)", "Pai ou mãe", "Outro"] },
+        data_ultima_contribuicao: DATA, data_parto: DATA, data_obito: DATA,
         datas_aproximadas: { type: "string", description: "Quais datas foram dadas de forma aproximada" },
         formato: { type: "string", enum: ["Presencial", "Online"] },
       },
@@ -1294,6 +1332,9 @@ const CAMPOS_FICHA = new Set([
   // direito negado ou cortado
   "situacao_pedido", "corte_remuneracao", "saude_em_risco",
   "data_requerimento", "data_negativa", "data_ciencia_negativa", "data_recurso_adm", "data_supressao", "data_pericia",
+  // previdenciário
+  "situacao_inss", "vinculo_inss", "bpc_tipo", "grupo_familiar", "cadunico", "problema_saude", "idade",
+  "atividade_especial", "trabalho_rural", "relacao_falecido", "data_ultima_contribuicao", "data_parto", "data_obito",
 ]);
 
 // deno-lint-ignore no-explicit-any
@@ -1318,8 +1359,10 @@ async function registrarTriagem(ctx: Ctx, e: any) {
   const lead: Record<string, unknown> = { atualizado_em: new Date().toISOString() };
   if (novos.nome) lead.nome = novos.nome;
   if (e?.area === "Servidor público" || e?.area === "PAD/sindicância") Object.assign(lead, await areaServidor(ctx.escritorioId));
+  if (e?.area === "Previdenciário") Object.assign(lead, await areaPrevidenciaria(ctx.escritorioId));
   if (e?.area === "Outra área") lead.area = "Outra área (triagem WhatsApp)";
   await sb.from("lead").update(lead).eq("id", ctx.conversa.lead_id);
+  if (e?.area === "Previdenciário" || e?.area === "Servidor público") await trocarModeloDaFicha(ctx, e.area);
 
   // Urgência nova: e-mail imediato, uma vez só.
   let orientacao = "Siga o roteiro com a próxima pergunta que faltar.";
@@ -1339,6 +1382,24 @@ async function registrarTriagem(ctx: Ctx, e: any) {
   return { gravado: Object.keys(novos), urgencia: urg.nivel, faltando: faltando(ficha), orientacao };
 }
 
+/* A ficha nasce com o modelo de PAD, porque no primeiro "oi" ainda não se sabe a área.
+   Quando a área se define, a ficha passa para o modelo dela: as respostas (JSONB) não
+   mudam, muda só o questionário com que a tela as mostra. Sem o modelo previdenciário
+   no banco (banco/88), a ficha fica como está — nada se perde, só a tela mostra menos. */
+const MODELO_DA_AREA: Record<string, string> = {
+  "Previdenciário": "Triagem WhatsApp — Previdenciário",
+  "Servidor público": "Triagem WhatsApp — PAD e sindicância",
+};
+async function trocarModeloDaFicha(ctx: Ctx, area: string) {
+  if (!ctx.conversa.ficha_id || !MODELO_DA_AREA[area]) return;
+  const { data: modelo } = await sb.from("ficha_modelo").select("id")
+    .eq("escritorio_id", ctx.escritorioId).eq("nome", MODELO_DA_AREA[area]).maybeSingle();
+  if (modelo) await sb.from("ficha").update({ modelo_id: modelo.id }).eq("id", ctx.conversa.ficha_id).neq("modelo_id", modelo.id);
+}
+
+// deno-lint-ignore no-explicit-any
+const ehPrevidenciario = (f: Record<string, any>) => f?.area_triagem === "Previdenciário";
+
 /* Antes da ampliação de 01/10/2026 a área chamava-se "PAD/sindicância". Fichas
    gravadas naquele tempo continuam válidas, e por isso os dois valores contam. */
 // deno-lint-ignore no-explicit-any
@@ -1353,15 +1414,16 @@ const ehServidor = (f: Record<string, any>) =>
 const ASSUNTO_PROCEDIMENTO = ["PAD ou sindicância", "Acúmulo de cargos", "Reintegração ao cargo"];
 // deno-lint-ignore no-explicit-any
 const ehDireitoNegado = (f: Record<string, any>) =>
-  !!f?.assunto && !ASSUNTO_PROCEDIMENTO.includes(f.assunto);
+  !ehPrevidenciario(f) && !!f?.assunto && !ASSUNTO_PROCEDIMENTO.includes(f.assunto);
 
 // deno-lint-ignore no-explicit-any
 function faltando(f: Record<string, any>): string[] {
   const falta: string[] = [];
   if (!f.nome) falta.push("nome");
   if (!f.cidade) falta.push("cidade");
-  if (!f.area_triagem) falta.push("confirmação de que o caso é de servidor público");
+  if (!f.area_triagem) falta.push("confirmação da área (servidor público ou benefício do INSS)");
   if (f.area_triagem === "Outra área") return falta;
+  if (ehPrevidenciario(f)) return faltandoPrev(f, falta);
   if (!f.assunto) falta.push("qual é o assunto (procedimento contra a pessoa ou direito negado)");
   if (!f.ente) falta.push("ente");
   if (!f.cargo) falta.push("cargo");
@@ -1388,13 +1450,55 @@ function faltando(f: Record<string, any>): string[] {
   return falta;
 }
 
-let AREA_CACHE: Record<string, unknown> | null = null;
-async function areaServidor(escritorioId: string) {
-  if (AREA_CACHE) return AREA_CACHE;
-  const { data } = await sb.from("area_atuacao").select("id, nome").eq("escritorio_id", escritorioId).eq("ativo", true);
-  const achada = (data ?? []).find((a) => /servidor|administrativ|pad|disciplinar/i.test(a.nome));
-  return (AREA_CACHE = achada ? { area_id: achada.id, area: achada.nome } : { area: "Servidor público — PAD" });
+/* O que falta no previdenciário. Segue a regra 12: só entra o que muda o caminho — a
+   data da ciência só quando houve negativa ou corte, a do pedido só quando ainda não
+   houve resposta, e de cada benefício apenas o dado que decide aquele benefício. */
+// deno-lint-ignore no-explicit-any
+function faltandoPrev(f: Record<string, any>, falta: string[]): string[] {
+  if (!f.assunto) falta.push("qual benefício do INSS");
+  if (!f.situacao_inss) falta.push("em que pé está no INSS (não pediu, em análise, negado, cortado)");
+  if (["Negado", "Benefício cortado (cessado)"].includes(f.situacao_inss) && !f.data_ciencia_negativa) {
+    falta.push("quando soube da negativa ou do corte");
+  }
+  if (f.situacao_inss === "Pedido em análise" && !f.data_requerimento) falta.push("quando fez o pedido no INSS");
+  switch (f.assunto) {
+    case "BPC/LOAS":
+      if (!f.bpc_tipo) falta.push("se o BPC é para pessoa com deficiência ou para idoso");
+      if (!f.grupo_familiar) falta.push("quem mora na casa e a renda somada");
+      if (!f.cadunico) falta.push("se a família está no CadÚnico");
+      break;
+    case "Auxílio por incapacidade":
+      if (!f.problema_saude) falta.push("o problema de saúde, em poucas palavras");
+      if (!f.vinculo_inss) falta.push("como contribuía para o INSS");
+      break;
+    case "Aposentadoria":
+      if (!f.idade) falta.push("a idade");
+      break;
+    case "Salário-maternidade":
+      if (!f.data_parto) falta.push("a data do parto");
+      if (!f.vinculo_inss) falta.push("como a mãe contribuía ou trabalhava");
+      break;
+    case "Pensão por morte":
+      if (!f.data_obito) falta.push("a data do falecimento");
+      if (!f.relacao_falecido) falta.push("a relação com quem faleceu");
+      break;
+  }
+  if (!f.acusacao) falta.push("o que pediu e o que aconteceu, nas palavras da pessoa");
+  if (!f.tem_advogado) falta.push("se já tem advogado");
+  return falta;
 }
+
+/* A área do lead na Captação: a primeira área de atuação ativa cujo nome bate com o
+   padrão. Guardada por área, porque a função atende mais de uma. */
+const AREA_CACHE: Record<string, Record<string, unknown>> = {};
+async function areaPorPadrao(escritorioId: string, padrao: RegExp, reserva: string) {
+  if (AREA_CACHE[reserva]) return AREA_CACHE[reserva];
+  const { data } = await sb.from("area_atuacao").select("id, nome").eq("escritorio_id", escritorioId).eq("ativo", true);
+  const achada = (data ?? []).find((a) => padrao.test(a.nome));
+  return (AREA_CACHE[reserva] = achada ? { area_id: achada.id, area: achada.nome } : { area: reserva });
+}
+const areaServidor = (esc: string) => areaPorPadrao(esc, /servidor|administrativ|pad|disciplinar/i, "Servidor público — PAD");
+const areaPrevidenciaria = (esc: string) => areaPorPadrao(esc, /previd|inss|seguridade/i, "Previdenciário");
 
 // ------------------------------------------------------------ urgência (regras do escritório)
 
@@ -1410,6 +1514,8 @@ function classificarUrgencia(f: Record<string, any>): Urgencia {
     u.motivos.push(motivo);
   };
   const ha = (d?: string) => (d ? diasEntre(d, hoje) : null); // dias desde a data
+
+  if (ehPrevidenciario(f)) return urgenciaPrev(f, u, sobe, ha, hoje);
 
   /* Trilha B — a administração negou ou cortou um direito. Aqui não há fase de
      processo: o que corre é o mandado de segurança (120 dias da ciência, art. 23
@@ -1513,6 +1619,83 @@ function classificarUrgencia(f: Record<string, any>): Urgencia {
   return u;
 }
 
+/* Previdenciário. A régua segue a do direito negado do servidor: o e-mail de prioridade
+   significa uma coisa só — há data vencendo em dias. Negativa recente do INSS não é
+   urgência (o recurso ao CRPS é uma das vias, não a única: há novo pedido e ação), e
+   por isso fica em "alta", com a data anotada para o Dr. Breno. Urgente é a perícia
+   desta semana, que pede orientação antes, e a pensão cujo prazo de 90 dias para
+   pagar desde o óbito está acabando. Os números são sinal para conferir, nunca
+   conclusão: a ficha diz [CONFERIR] onde a regra muda com frequência. */
+function urgenciaPrev(
+  // deno-lint-ignore no-explicit-any
+  f: Record<string, any>, u: Urgencia,
+  sobe: (n: Urgencia["nivel"], motivo: string) => void,
+  ha: (d?: string) => number | null, hoje: string,
+): Urgencia {
+  const faltamPericia = f.data_pericia ? diasEntre(hoje, f.data_pericia) : null;
+  if (faltamPericia != null && faltamPericia >= 0) {
+    if (faltamPericia <= 7) sobe("urgente", `perícia em ${faltamPericia} dia(s) (${br(f.data_pericia)}): orientar o cliente antes`);
+    else sobe("alta", `perícia marcada para ${br(f.data_pericia)}`);
+  }
+
+  const desdeNeg = ha(f.data_ciencia_negativa);
+  if (desdeNeg != null && desdeNeg >= 0) {
+    if (desdeNeg <= 30) {
+      sobe("alta", `${f.situacao_inss === "Benefício cortado (cessado)" ? "corte" : "negativa"} há ${desdeNeg} dia(s)`);
+      u.alertas.push(`Recurso ao CRPS: 30 dias da ciência (art. 305 do Decreto 3.048/99) vencem em ${br(somaDias(f.data_ciencia_negativa, 30))}. Avaliar também novo requerimento ou ação.`);
+    } else {
+      u.alertas.push(`Ciência da negativa/corte há ${desdeNeg} dias: fora do prazo do recurso ao CRPS; avaliar novo requerimento ou ação no JEF.`);
+    }
+    if (desdeNeg > 5 * 365) u.alertas.push("Negativa há mais de 5 anos: parcelas anteriores aos 5 anos do ajuizamento prescrevem (art. 103, parágrafo único, da Lei 8.213/91).");
+  }
+  if (f.situacao_inss === "Benefício cortado (cessado)") {
+    sobe("alta", "benefício cortado: a pessoa pode estar sem renda");
+    if (f.assunto === "Auxílio por incapacidade") u.alertas.push("Cessação de auxílio por incapacidade: ver se ainda cabe pedido de prorrogação; senão, novo requerimento ou ação com perícia.");
+  }
+  if (f.situacao_inss === "Pedido em análise" && f.data_requerimento) {
+    const espera = ha(f.data_requerimento);
+    if (espera != null && espera > 90) {
+      sobe("alta", `pedido no INSS sem resposta há ${espera} dias`);
+      u.alertas.push(`DER ${br(f.data_requerimento)}, sem decisão há ${espera} dias: avaliar MS por demora — prazos do acordo homologado no RE 1.171.152 [CONFERIR].`);
+    }
+  }
+
+  /* Pensão: pedida até 90 dias do óbito, paga desde o óbito; depois, só desde o pedido
+     (art. 74 da Lei 8.213/91; 180 dias para filho menor de 16 anos). É o único caso em
+     que esperar faz perder dinheiro com data marcada. */
+  const desdeObito = ha(f.data_obito);
+  if (f.assunto === "Pensão por morte" && desdeObito != null && desdeObito >= 0 && f.situacao_inss === "Ainda não pediu") {
+    if (desdeObito >= 60 && desdeObito <= 90) sobe("urgente", `óbito há ${desdeObito} dias e pensão ainda não pedida: prazo de 90 dias para pagar desde o óbito`);
+    else if (desdeObito < 60) sobe("alta", `óbito há ${desdeObito} dias e pensão ainda não pedida`);
+    u.alertas.push(`Pensão: pedido até ${br(somaDias(f.data_obito, 90))} paga desde o óbito (art. 74, I, da Lei 8.213/91; 180 dias para filho menor de 16) [CONFERIR].`);
+  }
+
+  if (f.assunto === "Salário-maternidade" && f.data_parto) {
+    const desdeParto = ha(f.data_parto);
+    if (desdeParto != null && desdeParto > 4.5 * 365) {
+      sobe("alta", `parto há ${Math.floor(desdeParto / 30)} meses: perto dos 5 anos`);
+      u.alertas.push(`Salário-maternidade: parto em ${br(f.data_parto)}; a prescrição de 5 anos fecha em ${br(somaDias(f.data_parto, 5 * 365))} [CONFERIR marco].`);
+    }
+  }
+
+  if (f.vinculo_inss === "Desempregado(a)" || f.data_ultima_contribuicao) {
+    u.alertas.push(`Qualidade de segurado: ${f.data_ultima_contribuicao ? `última contribuição em ${br(f.data_ultima_contribuicao)}` : "data da última contribuição não informada"}; período de graça de 12 meses, +12 com desemprego registrado e +12 com 120 contribuições (art. 15 da Lei 8.213/91).`);
+  }
+  if (f.vinculo_inss === "Nunca contribuiu" && f.assunto !== "BPC/LOAS") {
+    u.alertas.push("Diz que nunca contribuiu: conferir se é caso de BPC ou de segurado especial (rural/pesca).");
+  }
+  if (f.trabalho_rural === "sim" || f.vinculo_inss === "Trabalhador rural / pescador") {
+    u.alertas.push("Rural/pesca: segurado especial — prova material de início e testemunhas (skill previdenciario, modo E).");
+  }
+  if (f.atividade_especial === "sim") u.alertas.push("Exposição a agente nocivo relatada: pedir PPP e LTCAT para o parecer de atividade especial (skill previdenciario, modo A).");
+  if (f.assunto === "BPC/LOAS") {
+    u.alertas.push("BPC: conferir renda per capita (1/4 do salário mínimo, com as exclusões do art. 20 da LOAS) e o CadÚnico de todo o grupo (skill previdenciario, modo B).");
+  }
+  if (f.situacao_inss === "Já tem ação na Justiça") u.alertas.push("Já há ação: pedir o número do processo na consulta e conferir fase e prazos.");
+  if (f.datas_aproximadas) u.alertas.push(`Datas aproximadas: ${f.datas_aproximadas}.`);
+  return u;
+}
+
 // ------------------------------------------------------------ concluir triagem
 
 // deno-lint-ignore no-explicit-any
@@ -1535,6 +1718,14 @@ async function concluirTriagem(ctx: Ctx, e: any) {
   } else if (f.area_triagem === "Outra área") {
     passo = "aguardar"; encaminhamento = "Outra área / fora do perfil";
     orientacao = "Diga que o Dr. Breno vai avaliar o caso e retornar.";
+  } else if (ehPrevidenciario(f) && !AGENDA_PREV) {
+    // Previdenciário não se agenda sozinho (ver AGENDA_PREV): triagem completa e retorno.
+    passo = urg.nivel === "urgente" ? "urgente" : "aguardar";
+    encaminhamento = urg.nivel === "urgente" ? "Urgente — Dr. Breno avisado" : "Só triagem — aguardando o Dr. Breno";
+    orientacao = (falta.length ? `Antes de encerrar, pergunte o que falta: ${falta.join(", ")}. ` : "") +
+      (urg.nivel === "urgente"
+        ? "Reforce que o Dr. Breno foi avisado com prioridade e retorna o quanto antes. Não ofereça horários."
+        : "Diga que recebeu tudo e que o Dr. Breno vai analisar e retornar em breve para marcar o atendimento. Não ofereça horários.");
   } else if (podeAgendarSozinho()) {
     // Caso urgente também é agendado: a consulta garante uma data para o cliente, e o
     // Dr. Breno, já avisado por e-mail, antecipa o contato se o prazo pedir.
@@ -1582,7 +1773,7 @@ async function podeOferecer(ctx: Ctx, formato: string): Promise<{ ok: true; f: R
   const f = await lerFicha(ctx);
   // Urgência não bloqueia o agendamento: o e-mail de prioridade já saiu, e o cliente
   // sai daqui com dia e hora em vez de ficar esperando um retorno.
-  if (!ehServidor(f)) return { ok: false, motivo: "Só casos de servidor público são agendados automaticamente. Diga que o Dr. Breno vai avaliar e retornar." };
+  if (!ehServidor(f) && !(ehPrevidenciario(f) && AGENDA_PREV)) return { ok: false, motivo: "Este caso não é agendado automaticamente. Diga que o Dr. Breno vai avaliar e retornar." };
   if (f.papel === "Membro de comissão / chefia / denunciante") return { ok: false, motivo: "Possível conflito de interesse: não agendar. Diga que o Dr. Breno vai retornar." };
   if (formato === "Presencial" && !CIDADES_PRESENCIAL.includes(semAcento(String(f.cidade ?? "")))) {
     return { ok: false, motivo: `Atendimento presencial é só para Petrolina, Juazeiro e região. Para ${f.cidade ?? "a cidade informada"}, ofereça consulta online pelo Google Meet.` };
@@ -1846,14 +2037,21 @@ async function encaminharHumano(ctx: Ctx, motivo: string) {
    é o que a administração respondeu. O e-mail mostra o que existir. */
 // deno-lint-ignore no-explicit-any
 const emQuePe = (f: Record<string, any>) =>
-  ehDireitoNegado(f) ? (f.situacao_pedido ?? "—") : (f.fase ?? "—");
+  ehPrevidenciario(f) ? (f.situacao_inss ?? "—")
+    : ehDireitoNegado(f) ? (f.situacao_pedido ?? "—") : (f.fase ?? "—");
+
+/* A linha de quem é a pessoa: no servidor, o órgão e o cargo; no INSS, como contribui. */
+// deno-lint-ignore no-explicit-any
+const linhaVinculo = (f: Record<string, any>) => ehPrevidenciario(f)
+  ? [f.vinculo_inss, f.idade ? `${f.idade} anos` : null, f.papel].filter(Boolean).join(" · ") || "—"
+  : [f.ente, f.orgao, f.cargo].filter(Boolean).join(" · ") || "—";
 
 // deno-lint-ignore no-explicit-any
 async function avisarUrgencia(ctx: Ctx, f: Record<string, any>, u: Urgencia) {
-  await avisarPorEmail(`🔴 URGENTE — ${f.assunto ?? "Servidor público"}: ${f.nome ?? ctx.conversa.wa_nome ?? ctx.conversa.telefone}`,
+  await avisarPorEmail(`🔴 URGENTE — ${f.assunto ?? f.area_triagem ?? "Servidor público"}: ${f.nome ?? ctx.conversa.wa_nome ?? ctx.conversa.telefone}`,
     `<p><b>Motivo:</b> ${escHtml(u.motivos.join("; "))}</p>` +
     `<p><b>WhatsApp:</b> <a href="https://wa.me/${ctx.conversa.telefone}">${ctx.conversa.telefone}</a><br>` +
-    `<b>Vínculo:</b> ${escHtml([f.ente, f.orgao, f.cargo].filter(Boolean).join(" · ") || "—")}<br>` +
+    `<b>Vínculo:</b> ${escHtml(linhaVinculo(f))}<br>` +
     `<b>Assunto:</b> ${escHtml(f.assunto ?? "—")} · <b>Situação:</b> ${escHtml(emQuePe(f))}</p>` +
     (u.alertas.length ? `<p><b>Para conferir:</b><br>${u.alertas.map(escHtml).join("<br>")}</p>` : "") +
     `<p><a href="${SISTEMA_URL}/#/ficha/${ctx.conversa.ficha_id}">Abrir a ficha</a></p>`);

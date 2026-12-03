@@ -83,6 +83,14 @@ vale e agora está aqui, com o modelo padrão no Opus 5.5. As migrações dela f
 painel, confira os acentos depois: a cópia anterior entrou com o UTF-8 lido como MacRoman
 ("—" virava "‚Äî"), e isso chegava aos e-mails e às mensagens ao cliente.
 
+**`whatsapp-bot`, trilha previdenciária (03/12/2026):** a assistente passou a triar também
+benefício do INSS (BPC/LOAS, auxílio por incapacidade, aposentadoria, salário-maternidade,
+pensão por morte). Depende do `banco/88_triagem_previdenciaria_whatsapp.sql`, que cria o modelo
+de ficha para onde a ficha é trocada quando a área vira "Previdenciário". Quem pode chamá-la não
+muda. Caso previdenciário **não é agendado sozinho**: a triagem vai inteira e o Dr. Breno recebe
+o e-mail. Para ela passar a oferecer horários também nesses casos, cadastre o segredo
+`BOT_AGENDA_PREV` com o valor `sim` (sem publicar de novo).
+
 `migrar-08` foi apagada do repositório em 03/12/2026: rodava DDL sem conferir ninguém e
 devolvia o `agenda_token`. Se ainda existir no Supabase, apagar lá também.
 
