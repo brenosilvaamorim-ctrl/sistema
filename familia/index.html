@@ -1568,6 +1568,8 @@ async function telaFaturas(){
   const totalDe = L => L.reduce((a, f) => a + (Number(f.total_fatura) || f.soma), 0);
   const cats = Object.fromEntries(PES.cats.map(c => [c.id, c.nome]));
   const prev = await previsaoFaturas(3);
+  const { data: progs } = await sb.from('pessoal_pontos').select('*').eq('ativo', true).order('nome');
+  const rotulos = [...new Set(lista.map(f => f.cartao).filter(c => c && c !== '—'))];
 
   app.innerHTML = menu('faturas') + `
   <main><h1>Faturas do cartão</h1>
@@ -1622,6 +1624,22 @@ async function telaFaturas(){
     com o total do banco, a diferença costuma ser saldo anterior, juros, IOF ou linha que o leitor não leu.
     Trocar o vencimento leva as compras daquela fatura para o novo mês.</p></div>
 
+  <div class="card"><h2>Pontos do cartão</h2>
+  <p class="meta"><b>Estimativa</b>, pela regra de cada programa: compras menos estornos de cada fatura lida, sem IOF,
+    anuidade, juros e tarifas, que em regra não pontuam. O número oficial é o saldo no site do programa — anote-o aqui
+    quando conferir.</p>
+  ${(progs || []).map(p => quadroPontos(p, lista)).join('') || '<div class="vazio">Nenhum programa cadastrado.</div>'}
+  <div style="padding:10px 18px;border-top:1px solid var(--ln);display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+    <input id="pt-nome" placeholder="programa (ex.: Livelo)" style="min-width:150px">
+    <select id="pt-cartao" title="de qual cartão"><option value="">todas as faturas</option>${rotulos.map(r => `<option>${esc(r)}</option>`).join('')}</select>
+    <input id="pt-pts" type="number" step="0.1" placeholder="pontos" style="width:80px">
+    <select id="pt-unid"><option value="dolar">por dólar</option><option value="real">por real</option></select>
+    <input id="pt-dolar" type="number" step="0.01" placeholder="dólar a R$" style="width:100px">
+    <input id="pt-mil" type="number" step="0.01" placeholder="R$ por mil pontos" style="width:140px">
+    <input id="pt-val" type="number" step="1" placeholder="validade (meses)" style="width:130px">
+    <button class="btn ok" onclick="novoProgramaPontos()">Cadastrar programa</button>
+  </div></div>
+
   <div class="card"><h2>Nomes que o sistema já sabe</h2>
   <p class="meta">Quando a descrição do banco tiver o trecho, a compra entra com o nome e a categoria daqui.
     Para criar: na conferência da fatura, marque "usar sempre"; ou, no Dinheiro, edite um lançamento.</p>
@@ -1633,6 +1651,77 @@ async function telaFaturas(){
   </div>
   </main>` + rodape();
 }
+/* ---- Pontos (banco/82). Linha que em regra não pontua: encargo do próprio cartão. */
+const NAO_PONTUA = /\b(iof|anuidade|juros|encargos?|multa|mora|tarifa|rotativo|saque)\b/;
+function baseDePontos(linhas){
+  const b = (linhas || []).reduce((a, l) => {
+    if (ehPagamentoFatura(l.descricao) || NAO_PONTUA.test(parcChave(l.descricao))) return a;
+    return l.tipo === 'saida' ? a + Number(l.valor) : a - Number(l.valor);
+  }, 0);
+  return Math.max(0, Math.round(b * 100) / 100);
+}
+const pontosDe = (p, base) => Math.floor(p.unidade === 'real' ? base * Number(p.pts_por_unidade)
+  : base / Number(p.dolar || 1) * Number(p.pts_por_unidade));
+function quadroPontos(p, lista){
+  const mesHoje = hojeLocal().slice(0,7), desde = mesMais(mesHoje, -11);
+  const fs = lista.filter(f => f.mes && (!p.cartao || f.cartao === p.cartao))
+    .map(f => { const base = baseDePontos(f.linhas); return { ...f, base, pts: pontosDe(p, base) }; });
+  const ano = fs.filter(f => f.mes >= desde);
+  const totAno = ano.reduce((a, f) => a + f.pts, 0);
+  const valor = n => p.valor_milheiro ? ` <span class="sub" style="display:inline">(≈ ${rs(n / 1000 * Number(p.valor_milheiro))})</span>` : '';
+  /* Vencimento estimado: cada fatura vira um lote que vence "validade" meses depois, se não for usado antes. */
+  const vencem = p.validade_meses ? fs.map(f => ({ ...f, vence: mesMais(f.mes, Number(p.validade_meses)) }))
+    .filter(f => f.vence >= mesHoje && f.vence <= mesMais(mesHoje, 3)) : [];
+  const campo = (k, v, attrs) => `<input ${attrs} value="${v ?? ''}" onchange="mudarPontos('${p.id}','${k}',this.value)" style="font-size:12px">`;
+  return `<div style="padding:12px 18px;border-top:1px solid var(--ln)">
+    <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline">
+      <div><b style="font-size:15px">${esc(p.nome)}</b> <span class="sub" style="display:inline">· ${p.cartao ? esc(p.cartao) : 'todas as faturas'}
+        · ${Number(p.pts_por_unidade)} ponto(s) por ${p.unidade === 'real' ? 'real' : 'dólar a ' + rs(p.dolar)}</span></div>
+      <a class="lnk" style="color:var(--crit);cursor:pointer" onclick="apagarPrograma('${p.id}')">apagar</a></div>
+    <div class="kpis" style="margin:8px 0">
+      <div class="kpi"><div class="n">${totAno.toLocaleString('pt-BR')}</div><div class="l">pontos estimados em 12 meses${valor(totAno)}</div></div>
+      <div class="kpi"><div class="n">${p.saldo != null ? Number(p.saldo).toLocaleString('pt-BR') : '—'}</div><div class="l">saldo informado${p.saldo_em ? ' em ' + br(p.saldo_em) : ''}${p.saldo != null ? valor(Number(p.saldo)) : ''}</div></div>
+      <div class="kpi ${vencem.length ? 'al' : ''}"><div class="n">${vencem.reduce((a, f) => a + f.pts, 0).toLocaleString('pt-BR')}</div><div class="l">${p.validade_meses ? 'podem vencer até ' + mesCurto(mesMais(mesHoje, 3)) : 'validade não informada'}</div></div>
+    </div>
+    ${fs.length ? `<table><thead><tr><th>Fatura</th><th>Base que pontua</th><th>Pontos ≈</th>${p.validade_meses ? '<th>Vencem em</th>' : ''}</tr></thead><tbody>
+      ${fs.slice(0, 12).map(f => `<tr><td>${mesCurto(f.mes)}<span class="sub">${esc(f.cartao)}</span></td><td>${rs(f.base)}</td><td>${f.pts.toLocaleString('pt-BR')}</td>
+        ${p.validade_meses ? `<td>${mesCurto(mesMais(f.mes, Number(p.validade_meses)))}</td>` : ''}</tr>`).join('')}</tbody></table>`
+      : '<p class="nota" style="margin:0">Nenhuma fatura lida deste cartão ainda.</p>'}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+      <label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">saldo no site${campo('saldo', p.saldo, 'type="number" step="1" style="width:120px"')}</label>
+      <label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">pontos por ${p.unidade === 'real' ? 'real' : 'dólar'}${campo('pts_por_unidade', p.pts_por_unidade, 'type="number" step="0.1" style="width:80px"')}</label>
+      ${p.unidade === 'real' ? '' : `<label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">dólar a R$${campo('dolar', p.dolar, 'type="number" step="0.01" style="width:90px"')}</label>`}
+      <label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">R$ por mil pontos${campo('valor_milheiro', p.valor_milheiro, 'type="number" step="0.01" style="width:110px"')}</label>
+      <label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">validade (meses)${campo('validade_meses', p.validade_meses, 'type="number" step="1" style="width:90px"')}</label>
+    </div></div>`;
+}
+window.novoProgramaPontos = async () => {
+  const v = k => document.getElementById(k).value.trim();
+  if (!v('pt-nome')) return alert('Dê o nome do programa.');
+  if (!(Number(v('pt-pts')) > 0)) return alert('Informe quantos pontos o cartão dá.');
+  const { error } = await sb.from('pessoal_pontos').insert({ familia_id: PES.fam, nome: v('pt-nome'), cartao: v('pt-cartao') || null,
+    unidade: v('pt-unid'), pts_por_unidade: Number(v('pt-pts')), dolar: Number(v('pt-dolar')) || 5.5,
+    valor_milheiro: v('pt-mil') ? Number(v('pt-mil')) : null, validade_meses: v('pt-val') ? Number(v('pt-val')) : null });
+  if (error) return alert('Não deu para cadastrar: ' + error.message);
+  telaFaturas();
+};
+/* Edita um campo do programa; o saldo leva a data de hoje junto. */
+window.mudarPontos = async (id, campo, valor) => {
+  if (!['saldo','pts_por_unidade','dolar','valor_milheiro','validade_meses'].includes(campo)) return;
+  const n = valor === '' ? null : Number(valor);
+  if (n !== null && !(n >= 0)) return alert('Valor inválido.');
+  if (n === null && ['pts_por_unidade','dolar'].includes(campo)) return alert('Este campo não pode ficar vazio.');
+  const mud = { [campo]: n }; if (campo === 'saldo') mud.saldo_em = n === null ? null : hojeLocal();
+  const { error } = await sb.from('pessoal_pontos').update(mud).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  telaFaturas();
+};
+window.apagarPrograma = async (id) => {
+  if (!confirm('Apagar este programa de pontos? As faturas não mudam; some só a estimativa.')) return;
+  const { error } = await sb.from('pessoal_pontos').delete().eq('id', id);
+  if (error) return alert('Não deu para apagar: ' + error.message);
+  telaFaturas();
+};
 window.mudarVencimentoFatura = async (id, v) => {
   const { error } = await sb.from('pessoal_extrato').update({ vencimento: v || null }).eq('id', id);
   if (error) return alert('Não deu para guardar: ' + error.message);
