@@ -573,6 +573,9 @@ async function carregarPessoal(){
   const { data: fp } = await sb.from('pessoal_fin_parcela').select('*').order('competencia');
   const { data: rg } = await sb.from('pessoal_regra').select('*').order('padrao');
   const { data: cartoes } = await sb.from('pessoal_cartao').select('*').order('final');
+  /* Os cartões como conta (banco/83), inclusive os que não se usa mais: as faturas antigas
+     deles ainda precisam dos dias de fechamento e vencimento. */
+  const { data: cartoesCredito } = await sb.from('pessoal_cartao_credito').select('*').order('nome');
   /* O último pagamento de cada conta fixa: é o valor esperado da conta que muda todo mês. */
   const { data: up } = await sb.from('pessoal_lancamento').select('recorrente_id,valor,data')
     .not('recorrente_id', 'is', null).order('data', { ascending: false }).limit(500);
@@ -582,14 +585,14 @@ async function carregarPessoal(){
     .gte('competencia', mesMais(PESMES, -3) + '-01').lt('competencia', ini).limit(5000);
   const ultimoPago = {}; (up || []).forEach(l => { if (!(l.recorrente_id in ultimoPago)) ultimoPago[l.recorrente_id] = Number(l.valor); });
   const { data: ex } = await sb.from('pessoal_extrato')
-    .select('id,arquivo_nome,tipo,banco,conta,periodo_ini,periodo_fim,situacao,linhas,vencimento,total_fatura,paga_em')
-    .order('criado_em', { ascending:false }).limit(12);
+    .select('id,arquivo_nome,tipo,banco,conta,periodo_ini,periodo_fim,situacao,linhas,vencimento,total_fatura,paga_em,cartao_id,previa')
+    .order('criado_em', { ascending:false }).limit(24);
   EXTRATOS = ex || [];
   const projTot = {};
   (tp||[]).forEach(l => { projTot[l.projeto_id] = (projTot[l.projeto_id]||0) + Number(l.valor); });
   PES = { uid, fam: FAM.id, contas: ct.data||[], cats: cg.data||[], fins: fi.data||[], projs: pj.data||[],
           recs: rc.data||[], metas: mt.data||[], lancs: lc.data||[], distrib: ds.data||[],
-          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], cartoes: cartoes||[], ultimoPago, hist: hist||[], __projTot: projTot };
+          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], cartoes: cartoes||[], cartoesCredito: cartoesCredito||[], ultimoPago, hist: hist||[], __projTot: projTot };
   return PES;
 }
 
@@ -720,6 +723,77 @@ const opcoesPessoa = sel => `<option value="">da casa</option>` +
   FAM.membros.map(m => `<option value="${m.id}"${m.id === sel ? ' selected' : ''}>${esc(m.nome || m.email)}</option>`).join('');
 /* Quem anota um gasto à mão é quem o fez, até alguém dizer outra coisa. */
 const euMembro = () => FAM.membros.find(m => m.usuario_auth === FAM.uid)?.id || null;
+/* ---- Cartões de crédito (banco/83). O cartão como conta: titular e os dias de fechamento e de
+   vencimento. Fatura "fecha dia F": as compras até o dia F entram nela; depois, na seguinte. */
+const diaNoMes = (ym, dia) => ym + '-' + String(Math.min(Number(dia), new Date(+ym.slice(0,4), +ym.slice(5,7), 0).getDate())).padStart(2, '0');
+const somaDias = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+const diasEntre = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5);
+/* O primeiro fechamento no dia ref ou depois dele. */
+function fechamentoApos(cc, ref){
+  const d = diaNoMes(ref.slice(0, 7), cc.dia_fechamento);
+  return d >= ref ? d : diaNoMes(mesMais(ref.slice(0, 7), 1), cc.dia_fechamento);
+}
+/* O vencimento da fatura que fecha em `fech`: o primeiro dia de vencimento depois do fechamento. */
+function vencDoFech(cc, fech){
+  if (!cc.dia_vencimento) return null;
+  const d = diaNoMes(fech.slice(0, 7), cc.dia_vencimento);
+  return d > fech ? d : diaNoMes(mesMais(fech.slice(0, 7), 1), cc.dia_vencimento);
+}
+const cartaoDe = id => id ? (PES?.cartoesCredito || []).find(c => c.id === id) || null : null;
+const nomeCartao = (f) => cartaoDe(f.cartao_id)?.nome || [f.banco, f.conta].filter(Boolean).join(' · ') || '—';
+/* A prévia é a fatura ainda aberta. Quando a definitiva do mesmo cartão e mês chega, a prévia
+   sai das contas (as compras dela passam para a definitiva na importação). */
+const substituida = (f, todas) => !!f.previa && !!f.cartao_id && todas.some(g => !g.previa && g.cartao_id === f.cartao_id
+  && mesDaFatura(g) === mesDaFatura(f));
+const faturasValidas = L => (L || []).filter(f => !substituida(f, L));
+/* Antes de guardar a fatura lida: de qual cartão ela é (a última fatura do mesmo banco e conta,
+   ou o único cartão cadastrado), se é prévia e, sem vencimento no arquivo, o vencimento pelos
+   dias do cartão. É palpite; a conferência mostra e deixa trocar. */
+function completarComCartao(doc, linhas){
+  if (!doc || doc.tipo !== 'fatura') return doc;
+  const cards = PES?.cartoesCredito || [];
+  if (doc.cartao_id === undefined) {
+    const igual = doc.banco ? (EXTRATOS || []).find(x => x.tipo === 'fatura' && x.cartao_id && x.banco === doc.banco && (x.conta || null) === (doc.conta || null)) : null;
+    const ativos = cards.filter(c => c.ativo !== false);
+    doc.cartao_id = igual ? igual.cartao_id : ativos.length === 1 ? ativos[0].id : null;
+  }
+  const cc = cards.find(c => c.id === doc.cartao_id);
+  const fim = doc.periodo_fim || (linhas || []).map(l => l.data).sort().pop();
+  if (cc && cc.dia_fechamento && fim) {
+    const C = fechamentoApos(cc, fim);
+    if (doc.previa === undefined) doc.previa = !doc.vencimento && C >= hojeLocal();
+    if (!doc.vencimento) doc.vencimento = vencDoFech(cc, C);
+  }
+  doc.previa = !!doc.previa;
+  return doc;
+}
+/* Os lembretes de cada cartão, contados a partir dos dias dele:
+     prévia     → nos 3 dias antes do fechamento, se nada da fatura aberta foi lido;
+     definitiva → do dia seguinte ao fechamento até 5 dias depois do vencimento, se não foi lida;
+     pagar      → a definitiva lida e não paga, a 3 dias do vencimento ou já vencida. */
+function lembretesFatura(cards, fats, hoje = hojeLocal()){
+  const out = [], val = faturasValidas((fats || []).filter(f => f.tipo === undefined || f.tipo === 'fatura'));
+  for (const cc of (cards || []).filter(c => c.ativo !== false)) {
+    const nome = '<b>' + esc(cc.nome) + '</b>';
+    if (!cc.dia_fechamento) { out.push({ nivel: 'info', texto: `Diga em que dia a fatura do ${nome} fecha, para o sistema lembrar das datas.` }); continue; }
+    const mesDe = (C, V) => V ? V.slice(0, 7) : mesDaFatura({ periodo_fim: C });
+    const doMes = m => val.filter(f => f.cartao_id === cc.id && mesDaFatura(f) === m);
+    const C1 = fechamentoApos(cc, hoje), V1 = vencDoFech(cc, C1);
+    const C0 = diaNoMes(mesMais(C1.slice(0, 7), -1), cc.dia_fechamento), V0 = vencDoFech(cc, C0);
+    const def = doMes(mesDe(C0, V0)).find(f => !f.previa);
+    if (!def && (!V0 || hoje <= somaDias(V0, 5)))
+      out.push({ nivel: 'al', texto: `Fatura <b>definitiva</b> do ${nome}: fechou em ${br(C0)}${V0 ? ' e vence em ' + br(V0) : ''}. Mande o arquivo.` });
+    else if (def && !def.paga_em && V0 && diasEntre(hoje, V0) <= 3 && diasEntre(hoje, V0) >= -10) {
+      const n = diasEntre(hoje, V0), tot = Number(def.total_fatura) || somaFatura(def.linhas);
+      out.push({ nivel: n < 0 ? 'crit' : 'al', texto: `Pagar a fatura do ${nome}: ${rs(tot)}, ${n < 0 ? `venceu há ${-n} dia(s)` : n === 0 ? 'vence hoje' : `vence em ${n} dia(s) (${br(V0)})`}. Depois marque "paguei".` });
+    }
+    const d1 = diasEntre(hoje, C1);
+    if (d1 <= 3 && !doMes(mesDe(C1, V1)).length)
+      out.push({ nivel: 'info', texto: `Fatura <b>prévia</b> do ${nome}: fecha ${d1 === 0 ? 'hoje' : `em ${d1} dia(s) (${br(C1)})`}. Mande a fatura aberta para já conferir as compras.` });
+  }
+  return out;
+}
+const pintarLembretes = L => L.map(x => `<p style="margin:0 0 6px;padding-left:10px;border-left:3px solid ${x.nivel === 'crit' ? 'var(--crit)' : x.nivel === 'al' ? 'var(--warn)' : 'var(--ln)'}">${x.texto}</p>`).join('');
 function somaFatura(linhas){
   return Math.round((linhas || []).reduce((a, l) => l.tipo === 'saida' ? a + Number(l.valor)
     : ehPagamentoFatura(l.descricao) ? a : a - Number(l.valor), 0) * 100) / 100;
@@ -852,11 +926,12 @@ async function lerExtratoLocal(f, input, st){
     await categoriasPeloHistorico(linhas);
     const doc = r.documento;
     const obs = null;   // leitura local: nada ficou sem ler
+    completarComCartao(doc, linhas);
     st.textContent = 'guardando o arquivo…';
     const reg = (await sb.from('pessoal_extrato').insert({
       dono_id: PES.uid, familia_id: PES.fam, arquivo_nome: f.name, tipo: doc.tipo, banco: doc.banco, conta: doc.conta,
       periodo_ini: doc.periodo_inicio, periodo_fim: doc.periodo_fim, saldo_final: doc.saldo_final, total_fatura: doc.total_fatura,
-      vencimento: null, linhas, observacao: obs,
+      vencimento: doc.vencimento || null, cartao_id: doc.cartao_id || null, previa: !!doc.previa, linhas, observacao: obs,
     }).select('id').maybeSingle()).data;
     if (reg) {
       const caminho = `${PES.fam}/${reg.id}/${Date.now()}-${f.name.replace(/[^A-Za-z0-9._-]/g,'-').slice(-70)}`;
@@ -917,13 +992,14 @@ window.lerExtrato = async (input) => {
       return st.textContent = 'não encontrei nenhuma linha de movimento neste arquivo.'; }
 
     st.textContent = 'guardando o arquivo…';
+    completarComCartao(doc, linhas);
     /* O arquivo fica guardado para você poder voltar e comparar. */
     const reg = (await sb.from('pessoal_extrato').insert({
       dono_id: PES.uid, familia_id: PES.fam, arquivo_nome: f.name, tipo: doc?.tipo || 'extrato',
       banco: doc?.banco || null, conta: doc?.conta || null,
       periodo_ini: doc?.periodo_inicio || null, periodo_fim: doc?.periodo_fim || null,
       saldo_final: doc?.saldo_final ?? null, total_fatura: doc?.total_fatura ?? null,
-      vencimento: doc?.vencimento || null,
+      vencimento: doc?.vencimento || null, cartao_id: doc?.cartao_id || null, previa: !!doc?.previa,
       linhas, observacao: obs.join(' · ') || null,
     }).select('id').maybeSingle()).data;
 
@@ -943,7 +1019,8 @@ window.abrirExtrato = async (id) => {
   const r = (await sb.from('pessoal_extrato').select('*').eq('id', id).maybeSingle()).data;
   if (!r) return alert('Extrato não encontrado.');
   telaExtrato(id, { doc: { tipo:r.tipo, banco:r.banco, conta:r.conta, periodo_inicio:r.periodo_ini,
-    periodo_fim:r.periodo_fim, saldo_final:r.saldo_final, total_fatura:r.total_fatura, vencimento:r.vencimento },
+    periodo_fim:r.periodo_fim, saldo_final:r.saldo_final, total_fatura:r.total_fatura, vencimento:r.vencimento,
+    cartao_id: r.cartao_id, previa: !!r.previa },
     linhas: r.linhas || [], obs: r.observacao, descartadas: 0, arquivo: r.arquivo_nome, situacao: r.situacao,
     path: r.arquivo_path });
 };
@@ -980,6 +1057,25 @@ window.totalNaConferencia = async (v) => {
   if (EXT.id) await sb.from('pessoal_extrato').update({ total_fatura: t }).eq('id', EXT.id);
   telaExtrato(EXT.id, EXT.bruto, true);
 };
+/* De qual cartão é a fatura e se é prévia: guarda já, e o vencimento vazio vem do cartão. */
+window.cartaoNaConferencia = async (cid) => {
+  const d = EXT.bruto.doc = { ...(EXT.bruto.doc || {}), cartao_id: cid || null };
+  delete d.previa; completarComCartao(d, EXT.linhas);
+  if (EXT.id) await sb.from('pessoal_extrato').update({ cartao_id: d.cartao_id, previa: d.previa, vencimento: d.vencimento || null }).eq('id', EXT.id);
+  telaExtrato(EXT.id, EXT.bruto, true);
+};
+window.previaNaConferencia = async (on) => {
+  EXT.bruto.doc = { ...(EXT.bruto.doc || {}), previa: !!on };
+  if (EXT.id) await sb.from('pessoal_extrato').update({ previa: !!on }).eq('id', EXT.id);
+  telaExtrato(EXT.id, EXT.bruto, true);
+};
+/* Compra da prévia que não veio na definitiva: cancelada ou cobrada noutra fatura. */
+window.apagarDaPrevia = async (lid) => {
+  if (!confirm('Apagar esta compra, que estava na prévia e não veio na definitiva?')) return;
+  const { error } = await sb.from('pessoal_lancamento').delete().eq('id', lid);
+  if (error) return alert('Não deu para apagar: ' + error.message);
+  telaExtrato(EXT.id, EXT.bruto, true);
+};
 /* Guarda (ou troca) a regra "quando vier X, chame de Y, categoria Z". */
 async function guardarRegra(padrao, apelido, categoria_id){
   padrao = parcChave(padrao);
@@ -1008,7 +1104,8 @@ function pintarResumoExt(){
 }
 
 window.importarExtrato = async () => {
-  if (!EXTMARCA.size) return alert('Marque as linhas que você quer lançar.');
+  const previas = EXT.previas || [];
+  if (!EXTMARCA.size && !previas.length) return alert('Marque as linhas que você quer lançar.');
   const st = document.getElementById('ex-imp');
   st.style.color='var(--i3)'; st.textContent = 'lançando…';
   const catId = nome => (PES.cats.find(c=>c.nome===nome) || {}).id || null;
@@ -1033,9 +1130,22 @@ window.importarExtrato = async () => {
              ...(comp ? { competencia: comp } : {}),
              hash_origem: digital(l.data, l.valor, l.descricao) };
   }).filter(Boolean);
-  if (!novos.length) { st.style.color='var(--crit)'; return st.textContent = 'só havia o pagamento da fatura anterior marcado; nada a lançar.'; }
-  const { error } = await sb.from('pessoal_lancamento').insert(novos);
-  if (error) { st.style.color='var(--crit)'; return st.textContent = 'erro: ' + error.message; }
+  if (!novos.length && !previas.length) { st.style.color='var(--crit)'; return st.textContent = 'só havia o pagamento da fatura anterior marcado; nada a lançar.'; }
+  if (novos.length) {
+    const { error } = await sb.from('pessoal_lancamento').insert(novos);
+    if (error) { st.style.color='var(--crit)'; return st.textContent = 'erro: ' + error.message; }
+  }
+  /* Definitiva: as compras que já entraram pela prévia e vieram de novo aqui passam a ser
+     desta fatura (mesmo nome, categoria e dono que já tinham). As que não vieram ficam na
+     prévia e aparecem no aviso da conferência. */
+  let aproveitadas = 0;
+  if (previas.length && EXT.id) {
+    const marcas = [...new Set(EXT.linhas.map(l => digital(l.data, l.valor, l.descricao)))];
+    const r = await sb.from('pessoal_lancamento').update({ extrato_id: EXT.id, ...(comp ? { competencia: comp } : {}) })
+      .in('extrato_id', previas).in('hash_origem', marcas).select('id');
+    if (r.error) alert('As compras novas entraram, mas as da prévia não passaram para a definitiva: ' + r.error.message);
+    aproveitadas = (r.data || []).length;
+  }
   if (EXT.id) await sb.from('pessoal_extrato').update({ situacao:'importado' }).eq('id', EXT.id);
   /* As linhas marcadas "usar sempre" viram regra para as próximas faturas. */
   let regras = 0;
@@ -1047,7 +1157,7 @@ window.importarExtrato = async () => {
     if (!r.error) regras++;
   }
   st.style.color='var(--ok)';
-  st.textContent = `${novos.length} lançamento(s) entraram${pulados ? ` (${pulados} pagamento(s) da fatura anterior ficaram de fora)` : ''}${regras ? `, ${regras} regra(s) de nome guardadas` : ''}. Abrindo o mês…`;
+  st.textContent = `${novos.length} lançamento(s) entraram${aproveitadas ? ` e ${aproveitadas} da prévia foram aproveitados` : ''}${pulados ? ` (${pulados} pagamento(s) da fatura anterior ficaram de fora)` : ''}${regras ? `, ${regras} regra(s) de nome guardadas` : ''}. Abrindo o mês…`;
   const primeiro = comp || novos.map(n=>n.data).sort()[0];
   if (primeiro) PESMES = primeiro.slice(0,7);
   setTimeout(()=>{ location.hash = '#/dinheiro'; }, 900);
@@ -1162,8 +1272,24 @@ async function telaExtrato(id, bruto, manterMarcas){
         return pal.some(w => k.includes(' ' + w + ' ')) && perto(Number(l.valor), Number(r.valor)); }) || null;
   });
 
-  EXT = { id, linhas, bruto, jaLancado, choque, boleto };
   const d = bruto.doc || {};
+  /* Definitiva de um cartão: as prévias do mesmo cartão e mês, e as compras delas que não
+     vieram neste arquivo. */
+  let previas = [], sumiram = [], naPrevia = 0;
+  if (ehFatura && d.cartao_id && !d.previa) {
+    const mesF = mesDaFatura({ ...d, linhas });
+    const { data: pv } = await sb.from('pessoal_extrato').select('id,vencimento,periodo_fim,linhas,cartao_id')
+      .eq('cartao_id', d.cartao_id).eq('previa', true);
+    previas = (pv || []).filter(x => x.id !== id && mesDaFatura(x) === mesF).map(x => x.id);
+    if (previas.length) {
+      const { data: lp } = await sb.from('pessoal_lancamento').select('id,data,valor,descricao,hash_origem').in('extrato_id', previas);
+      const aqui = new Set(linhas.map(l => digital(l.data, l.valor, l.descricao)));
+      naPrevia = (lp || []).filter(x => aqui.has(x.hash_origem)).length;
+      sumiram = (lp || []).filter(x => !aqui.has(x.hash_origem));
+    }
+  }
+  EXT = { id, linhas, bruto, jaLancado, choque, boleto, previas };
+  const cartoesAtivos = (PES.cartoesCredito || []).filter(c => c.ativo !== false || c.id === d.cartao_id);
   const ent = linhas.filter(l=>l.tipo==='entrada').reduce((a,l)=>a+Number(l.valor),0);
   const sai = linhas.filter(l=>l.tipo==='saida').reduce((a,l)=>a+Number(l.valor),0);
   const dup = jaLancado.filter(Boolean).length;
@@ -1172,7 +1298,7 @@ async function telaExtrato(id, bruto, manterMarcas){
   /* O mês em que estas compras vão contar, e a conta de chegada contra o total do banco. */
   const compF = ehFatura ? compDaFatura({ vencimento: d.vencimento, periodo_fim: d.periodo_fim, linhas }) : null;
   const somaF = ehFatura ? somaFatura(linhas) : 0;
-  const difF = ehFatura && Number(d.total_fatura) ? Math.round((Number(d.total_fatura) - somaF) * 100) / 100 : null;
+  const difF = ehFatura && !d.previa && Number(d.total_fatura) ? Math.round((Number(d.total_fatura) - somaF) * 100) / 100 : null;
   const textoChoque = c => c.tipo === 'financiamento' ? 'parcela do financiamento <b>'+esc(c.nome)+'</b>'
     : c.tipo === 'recorrente' ? 'o boleto <b>'+esc(c.nome)+'</b>, que já está marcado como pago neste mês'
     : c.tipo === 'fatura' ? 'pagamento da fatura <b>'+esc(c.nome)+'</b>, cujas compras entram pela própria fatura'
@@ -1208,6 +1334,25 @@ async function telaExtrato(id, bruto, manterMarcas){
     ${d.total_fatura ? 'de <b>'+rs(d.total_fatura)+'</b> ' : ''}— é o mesmo dinheiro.
     Lance as compras <b>ou</b> o pagamento da fatura, nunca os dois, senão a despesa conta em dobro.</div>
 
+  <div class="card"><h2>De qual cartão</h2>
+    <div style="padding:0 18px 14px;display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+      ${cartoesAtivos.length ? `<select onchange="cartaoNaConferencia(this.value)">
+          <option value="">— escolha o cartão —</option>
+          ${cartoesAtivos.map(c => `<option value="${c.id}"${c.id === d.cartao_id ? ' selected' : ''}>${esc(c.nome)}${c.titular_id ? ' · ' + esc(nomePessoa(c.titular_id)) : ''}</option>`).join('')}</select>`
+        : '<span class="sub" style="margin:0">Nenhum cartão cadastrado. <a href="#/faturas">Cadastre em Faturas</a> (nome, titular, dias de fechamento e vencimento).</span>'}
+      <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="radio" name="ex-prev" ${d.previa ? 'checked' : ''} onchange="previaNaConferencia(true)"> prévia (fatura ainda aberta)</label>
+      <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="radio" name="ex-prev" ${d.previa ? '' : 'checked'} onchange="previaNaConferencia(false)"> definitiva (já fechou)</label>
+    </div>
+    ${d.previa ? `<p class="nota" style="margin-top:0">Prévia: importe as compras agora para acompanhar o mês. Quando a definitiva chegar, o sistema
+      aproveita o que já entrou, com os nomes e categorias dados aqui, e acrescenta só o que faltar.</p>` : ''}
+    ${previas.length ? `<p class="nota" style="margin-top:0;color:var(--ok)">Há prévia deste cartão e mês: <b>${naPrevia}</b> compra(s) dela vieram de novo aqui e já estão
+      lançadas (ficam fora do "marcar tudo"). Ao importar, elas passam para esta fatura${naPrevia && !linhas.some((l, i) => !jaLancado[i]) ? '; clique em importar mesmo sem marcar nada' : ''}.</p>` : ''}
+    ${sumiram.length ? `<div style="padding:0 18px 14px"><p style="margin:0 0 6px;color:var(--warn)"><b>${sumiram.length} compra(s) da prévia não vieram nesta definitiva</b>
+      — foram canceladas, mudaram de valor ou ficaram para a fatura seguinte. Confira e apague as que não valem mais:</p>
+      ${sumiram.map(x => `<p style="margin:0 0 3px;font-size:13px">${br(x.data)} · ${esc(x.descricao)} · ${rs(x.valor)}
+        · <a class="lnk" style="color:var(--crit);cursor:pointer" onclick="apagarDaPrevia('${x.id}')">apagar</a></p>`).join('')}</div>` : ''}
+  </div>
+
   ${(() => { const finais = [...new Set(linhas.map(l => l.cartao_final).filter(Boolean))];
     if (!finais.length) return '';
     EXT.finais = finais;   /* referência pela posição: nome de portador pode ter apóstrofo */
@@ -1227,7 +1372,7 @@ async function telaExtrato(id, bruto, manterMarcas){
         <input type="number" step="0.01" value="${d.total_fatura ?? ''}" style="width:140px" onchange="totalNaConferencia(this.value)"></label>
       <p style="margin:0;flex:1;min-width:240px">As compras contam em <b>${compF ? mesBr(compF.slice(0,7)) : '—'}</b>,
         o mês em que a fatura é paga${d.vencimento ? '' : ' (sem vencimento escrito no arquivo, o sistema supõe dez dias depois da última compra; corrija ao lado)'}.
-        Compras menos estornos: <b>${rs(somaF)}</b>${difF === null ? '' : Math.abs(difF) < 0.01
+        ${d.previa ? 'Compras até agora' : 'Compras menos estornos'}: <b>${rs(somaF)}</b>${difF === null ? '' : Math.abs(difF) < 0.01
           ? ' — <span style="color:var(--ok)">bate com o total do banco ✓</span>'
           : ` — <span style="color:var(--crit)">difere do total do banco em ${rs(difF)}</span>.
              Pode ser saldo anterior, juros, IOF ou alguma linha que o leitor não leu.`}</p>
@@ -1317,13 +1462,16 @@ function mesDaFatura(x){
   if (x.vencimento) return String(x.vencimento).slice(0, 7);
   const fim = x.periodo_fim || (x.linhas || []).map(l => l.data).sort().pop();
   if (!fim) return null;
+  /* Sem vencimento no arquivo, mas com o cartão dito: o vencimento sai dos dias do cartão. */
+  const cc = x.cartao_id && (PES?.cartoesCredito || []).find(c => c.id === x.cartao_id);
+  if (cc && cc.dia_fechamento && cc.dia_vencimento) return vencDoFech(cc, fechamentoApos(cc, fim)).slice(0, 7);
   const d = new Date(fim + 'T12:00:00'); d.setDate(d.getDate() + 10); return d.toISOString().slice(0, 7);
 }
 async function dadosParcelas(){
-  const { data } = await sb.from('pessoal_extrato').select('id,arquivo_nome,banco,conta,periodo_fim,vencimento,linhas,criado_em')
+  const { data } = await sb.from('pessoal_extrato').select('id,arquivo_nome,banco,conta,periodo_fim,vencimento,linhas,criado_em,cartao_id,previa')
     .eq('tipo', 'fatura').order('criado_em', { ascending: false }).limit(200);
   const compras = new Map();
-  for (const f of (data || [])) {
+  for (const f of faturasValidas(data)) {
     const F = mesDaFatura(f); if (!F) continue;
     for (const l of (f.linhas || [])) {
       if (l.tipo !== 'saida') continue;
@@ -1373,9 +1521,12 @@ async function resumoParcelas(){
 async function previsaoFaturas(qtd = 3){
   const mesHoje = hojeLocal().slice(0,7);
   const [par, { data: fats }] = await Promise.all([dadosParcelas(),
-    sb.from('pessoal_extrato').select('vencimento,periodo_fim,linhas').eq('tipo', 'fatura').order('criado_em', { ascending: false }).limit(60)]);
-  const porMes = {};
-  for (const f of (fats || [])) { const m = mesDaFatura(f); if (!m) continue; (porMes[m] = porMes[m] || []).push(f); }
+    sb.from('pessoal_extrato').select('id,vencimento,periodo_fim,linhas,cartao_id,previa').eq('tipo', 'fatura').order('criado_em', { ascending: false }).limit(60)]);
+  const porMes = {}, previa = {};
+  /* A prévia não fecha o mês: ela só diz o mínimo que a fatura vai ter. */
+  for (const f of faturasValidas(fats)) { const m = mesDaFatura(f); if (!m) continue;
+    if (f.previa) previa[m] = Math.round(((previa[m] || 0) + somaFatura(f.linhas)) * 100) / 100;
+    else (porMes[m] = porMes[m] || []).push(f); }
   /* Assinaturas no cartão que valem num mês (respeitam início e fim de cada uma). */
   const assinDe = m => recorrentesDoMes(m).filter(r => r.forma === 'cartao').reduce((a, r) => a + Number(r.valor), 0);
   /* Primeira fatura ainda não lida, deste mês em diante. */
@@ -1392,8 +1543,8 @@ async function previsaoFaturas(qtd = 3){
     ?? Math.round(par.ativas.filter(c => c.ini <= m && c.fim >= m).reduce((a, c) => a + c.valor, 0) * 100) / 100;
   const meses = Array.from({ length: qtd }, (_, i) => mesMais(ini, i)).map(m => {
     const parcelas = parcDoMes(m), assinaturas = assinDe(m);
-    return { mes: m, parcelas, assinaturas, diaADia,
-      total: Math.round((parcelas + assinaturas + (diaADia || 0)) * 100) / 100 };
+    const conta = Math.round((parcelas + assinaturas + (diaADia || 0)) * 100) / 100;
+    return { mes: m, parcelas, assinaturas, diaADia, previa: previa[m] || 0, total: Math.max(conta, previa[m] || 0) };
   });
   return { ini, meses, base, diaADia };
 }
@@ -1406,7 +1557,7 @@ async function resumoPrevisao(){
     if (!x) return alvo.innerHTML = '';
     alvo.innerHTML = `<p style="margin:0 0 4px">Previsão: <b>≈ ${rs(x.total)}</b>
       <span class="sub" style="display:inline">· parcelas ${rs(x.parcelas)} · assinaturas ${rs(x.assinaturas)} ·
-      dia a dia ${p.diaADia === null ? '<i>sem fatura lida para tirar a média</i>' : rs(x.diaADia)}</span></p>`;
+      dia a dia ${p.diaADia === null ? '<i>sem fatura lida para tirar a média</i>' : rs(x.diaADia)}${x.previa ? ` · já na prévia ${rs(x.previa)}` : ''}</span></p>`;
   } catch (e) { alvo.textContent = ''; }
 }
 
@@ -1539,20 +1690,28 @@ async function resumoRevisar(){
    do vencimento; trocar o vencimento aqui leva as compras dela junto. */
 async function telaFaturas(){
   if (!PES) await carregarPessoal();
-  else { const { data: rg } = await sb.from('pessoal_regra').select('*').order('padrao'); PES.regras = rg || []; }
+  else { const [{ data: rg }, { data: cc }] = await Promise.all([sb.from('pessoal_regra').select('*').order('padrao'),
+      sb.from('pessoal_cartao_credito').select('*').order('nome')]);
+    PES.regras = rg || []; PES.cartoesCredito = cc || []; }
   app.innerHTML = menu('faturas') + '<main><p class="meta">montando…</p></main>';
   const { data: fats, error } = await sb.from('pessoal_extrato')
-    .select('id,arquivo_nome,banco,conta,periodo_ini,periodo_fim,vencimento,total_fatura,paga_em,situacao,linhas')
+    .select('id,arquivo_nome,banco,conta,periodo_ini,periodo_fim,vencimento,total_fatura,paga_em,situacao,linhas,cartao_id,previa,criado_em')
     .eq('tipo', 'fatura').order('criado_em', { ascending: false }).limit(60);
   if (error) return app.innerHTML = menu('faturas') + `<main><div class="aviso">Erro: ${esc(error.message)}</div></main>`;
   const ids = (fats || []).map(f => f.id);
-  const { data: lc } = ids.length ? await sb.from('pessoal_lancamento').select('extrato_id,valor').in('extrato_id', ids) : { data: [] };
+  const { data: lc } = ids.length ? await sb.from('pessoal_lancamento').select('extrato_id,valor,categoria_id,pessoa_id').in('extrato_id', ids) : { data: [] };
   const lancado = {}; (lc || []).forEach(l => { lancado[l.extrato_id] = (lancado[l.extrato_id] || 0) + Number(l.valor); });
   const hoje = hojeLocal();
   const lista = (fats || []).map(f => ({ ...f, mes: mesDaFatura(f), soma: somaFatura(f.linhas),
-    lancado: Math.round((lancado[f.id] || 0) * 100) / 100, cartao: [f.banco, f.conta].filter(Boolean).join(' · ') || '—' }))
+    lancado: Math.round((lancado[f.id] || 0) * 100) / 100, cartao: nomeCartao(f) }))
     .sort((a, b) => String(b.mes).localeCompare(String(a.mes)) || a.cartao.localeCompare(b.cartao));
+  /* As contas usam só as faturas que valem: a prévia que já tem definitiva sai. */
+  const validas = faturasValidas(lista);
+  const valorDe = f => f.previa ? f.soma : (Number(f.total_fatura) || f.soma);
+  const cards = PES.cartoesCredito, ativos = cards.filter(c => c.ativo !== false);
+  const lembretes = lembretesFatura(cards, lista);
   const situacao = f => {
+    if (f.previa) return substituida(f, lista) ? '<span class="pill cin">prévia · já veio a definitiva</span>' : '<span class="pill cin">prévia · fatura aberta</span>';
     if (f.paga_em) return `<span class="pill good">paga em ${br(f.paga_em)}</span>`;
     if (!f.vencimento) return '<span class="pill cin">sem vencimento</span>';
     const dias = Math.round((new Date(f.vencimento + 'T12:00:00') - new Date(hoje + 'T12:00:00')) / 864e5);
@@ -1563,30 +1722,86 @@ async function telaFaturas(){
     : Math.abs(Number(f.total_fatura) - f.soma) < 0.01 ? '<span style="color:var(--ok)">bate ✓</span>'
     : `<span style="color:var(--crit)">difere ${rs(Number(f.total_fatura) - f.soma)}</span>`;
   const mesAtual = hoje.slice(0, 7);
-  const doMes = lista.filter(f => f.mes === mesAtual);
-  const proximo = lista.filter(f => f.mes === mesMais(mesAtual, 1));
-  const totalDe = L => L.reduce((a, f) => a + (Number(f.total_fatura) || f.soma), 0);
+  const doMes = validas.filter(f => f.mes === mesAtual);
+  const proximo = validas.filter(f => f.mes === mesMais(mesAtual, 1));
+  const totalDe = L => L.reduce((a, f) => a + valorDe(f), 0);
   const cats = Object.fromEntries(PES.cats.map(c => [c.id, c.nome]));
   const prev = await previsaoFaturas(3);
   const { data: progs } = await sb.from('pessoal_pontos').select('*').eq('ativo', true).order('nome');
-  const rotulos = [...new Set(lista.map(f => f.cartao).filter(c => c && c !== '—'))];
+  /* Um quadro por cartão: a fatura fechada (a que vence agora), a aberta, de quem foram as
+     compras e em quê, e as últimas faturas. */
+  const blocoCartao = cc => {
+    const fs = validas.filter(f => f.cartao_id === cc.id);
+    const campo = (k, v, attrs) => `<input ${attrs} value="${esc(v ?? '')}" onchange="mudarCartaoCredito('${cc.id}','${k}',this.value)" style="font-size:12px">`;
+    let fechada = null, aberta = null, C0 = null, V0 = null, C1 = null;
+    if (cc.dia_fechamento) {
+      C1 = fechamentoApos(cc, hoje); C0 = diaNoMes(mesMais(C1.slice(0, 7), -1), cc.dia_fechamento); V0 = vencDoFech(cc, C0);
+      const m0 = mesDaFatura({ cartao_id: cc.id, periodo_fim: C0 }), m1 = mesDaFatura({ cartao_id: cc.id, periodo_fim: C1 });
+      fechada = fs.filter(f => f.mes === m0); aberta = fs.filter(f => f.mes === m1);
+    }
+    const kpiFat = (titulo, L, vazio) => `<div class="kpi"><div class="n">${L && L.length ? rs(L.reduce((a, f) => a + valorDe(f), 0)) : '—'}</div>
+      <div class="l">${titulo}<br>${L && L.length ? L.map(f => f.previa ? 'prévia lida' : (f.paga_em ? '<span style="color:var(--ok)">definitiva · paga</span>' : 'definitiva · a pagar')).join(', ') : vazio}</div></div>`;
+    const ult = fs[0];
+    const doUlt = ult ? (lc || []).filter(l => l.extrato_id === ult.id) : [];
+    const agrupa = chave => { const o = {}; doUlt.forEach(l => { const k = chave(l); o[k] = (o[k] || 0) + Number(l.valor); });
+      return Object.entries(o).sort((a, b) => b[1] - a[1]); };
+    const porCat = agrupa(l => cats[l.categoria_id] || 'sem categoria').slice(0, 5);
+    const porPes = agrupa(l => nomePessoa(l.pessoa_id));
+    return `<div style="padding:12px 18px;border-top:1px solid var(--ln);${cc.ativo === false ? 'opacity:.6' : ''}">
+      <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline">
+        <div><b style="font-size:16px">${esc(cc.nome)}</b> <span class="sub" style="display:inline">· de ${esc(cc.titular_id ? nomePessoa(cc.titular_id) : 'quem? (escolha abaixo)')}
+          ${cc.dia_fechamento ? `· fecha dia ${cc.dia_fechamento}` : ''}${cc.dia_vencimento ? ` · vence dia ${cc.dia_vencimento}` : ''}${cc.ativo === false ? ' · não uso mais' : ''}</span></div>
+        <a class="lnk" style="cursor:pointer;color:var(--i3)" onclick="mudarCartaoCredito('${cc.id}','ativo','${cc.ativo === false ? 'sim' : 'nao'}')">${cc.ativo === false ? 'voltar a usar' : 'não uso mais'}</a></div>
+      ${cc.dia_fechamento ? `<div class="kpis" style="margin:8px 0">
+        ${kpiFat(`fatura que fechou em ${br(C0)}${V0 ? ', vence ' + br(V0) : ''}`, fechada, '<span style="color:var(--warn)">ainda não lida</span>')}
+        ${kpiFat(`fatura aberta, fecha em ${br(C1)}`, aberta, 'nada lido ainda')}
+      </div>` : '<p class="nota" style="margin:6px 0">Diga o dia de fechamento e o de vencimento para o sistema saber qual fatura é qual e lembrar das datas.</p>'}
+      ${ult ? `<p style="margin:6px 0 2px;font-size:13px"><b>Última lida (${mesCurto(ult.mes)}${ult.previa ? ', prévia' : ''})</b>:
+          ${porPes.length > 1 || (porPes[0] && porPes[0][0] !== 'da casa') ? porPes.map(([n, v]) => `${esc(n)} ${rs(v)}`).join(' · ') + ' — ' : ''}
+          ${porCat.length ? porCat.map(([n, v]) => `${esc(n)} ${rs(v)}`).join(' · ') : '<span class="sub" style="display:inline">ainda não importada</span>'}</p>
+        <p class="sub" style="margin:0">Últimas: ${fs.slice(0, 6).map(f => `${mesCurto(f.mes)} ${rs(valorDe(f))}${f.previa ? ' (prévia)' : ''}`).join(' · ')}</p>`
+        : '<p class="sub" style="margin:4px 0 0">Nenhuma fatura deste cartão lida ainda.</p>'}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+        <label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">nome${campo('nome', cc.nome, 'style="width:150px"')}</label>
+        <label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">titular
+          <select onchange="mudarCartaoCredito('${cc.id}','titular_id',this.value)" style="font-size:12px">${opcoesPessoa(cc.titular_id).replace('>da casa<', '>— ninguém —<')}</select></label>
+        <label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">fecha dia${campo('dia_fechamento', cc.dia_fechamento, 'type="number" min="1" max="31" style="width:70px"')}</label>
+        <label class="sub" style="margin:0;display:flex;flex-direction:column;gap:2px">vence dia${campo('dia_vencimento', cc.dia_vencimento, 'type="number" min="1" max="31" style="width:70px"')}</label>
+      </div></div>`;
+  };
 
   app.innerHTML = menu('faturas') + `
   <main><h1>Faturas do cartão</h1>
   <p class="meta">Cada fatura conta no mês em que é paga, não no mês das compras. Confira se a soma das
     compras bate com o total do banco e marque quando pagar.</p>
 
+  ${lembretes.length ? `<div class="card" style="border-left:3px solid var(--warn)"><h2>Lembretes</h2><div style="padding:0 18px 12px">${pintarLembretes(lembretes)}</div></div>` : ''}
+
   <div class="kpis">
     <div class="kpi"><div class="n">${rs(totalDe(doMes))}</div><div class="l">fatura(s) de ${mesBr(mesAtual).split(' de ')[0]}</div></div>
-    <div class="kpi ${doMes.some(f => !f.paga_em) ? 'al' : ''}"><div class="n">${doMes.filter(f => !f.paga_em).length}</div><div class="l">deste mês ainda não paga(s)</div></div>
+    <div class="kpi ${doMes.some(f => !f.paga_em && !f.previa) ? 'al' : ''}"><div class="n">${doMes.filter(f => !f.paga_em && !f.previa).length}</div><div class="l">deste mês ainda não paga(s)</div></div>
     <div class="kpi"><div class="n">${proximo.length ? rs(totalDe(proximo)) : '—'}</div><div class="l">já lida(s) para ${mesBr(mesMais(mesAtual, 1)).split(' de ')[0]}</div></div>
     <div class="kpi"><div class="n">${PES.regras.length}</div><div class="l">nome(s) que o sistema já sabe</div></div>
   </div>
 
+  <div class="card"><h2>Por cartão</h2>
+  <p class="meta">Cada cartão com o titular e os dias dele. É desses dias que saem os lembretes: a <b>prévia</b> nos três dias
+    antes do fechamento (a fatura ainda aberta, para conferir as compras com calma) e a <b>definitiva</b> logo depois do
+    fechamento. A definitiva aproveita o que a prévia já lançou.</p>
+  ${ativos.map(blocoCartao).join('')}${cards.filter(c => c.ativo === false).map(blocoCartao).join('')}
+  ${cards.length ? '' : '<div class="vazio">Nenhum cartão cadastrado.</div>'}
+  <div style="padding:10px 18px;border-top:1px solid var(--ln);display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+    <input id="cc-nome" placeholder="cartão (ex.: Itaú Black)" style="min-width:170px">
+    <select id="cc-tit" title="titular">${opcoesPessoa(null).replace('>da casa<', '>— titular —<')}</select>
+    <input id="cc-fech" type="number" min="1" max="31" placeholder="fecha dia" style="width:90px">
+    <input id="cc-venc" type="number" min="1" max="31" placeholder="vence dia" style="width:90px">
+    <button class="btn ok" onclick="novoCartaoCredito()">Cadastrar cartão</button>
+  </div></div>
+
   <div class="card"><h2>Próximas faturas (previsão)</h2>
   ${prev.meses.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Fatura</th><th>Parcelas</th><th>Assinaturas</th><th>Dia a dia</th><th>Previsão</th></tr></thead><tbody>
     ${prev.meses.map(x => `<tr><td><b>${mesCurto(x.mes)}</b></td><td>${rs(x.parcelas)}</td><td>${rs(x.assinaturas)}</td>
-      <td>${prev.diaADia === null ? '—' : rs(x.diaADia)}</td><td><b>≈ ${rs(x.total)}</b></td></tr>`).join('')}
+      <td>${prev.diaADia === null ? '—' : rs(x.diaADia)}</td><td><b>≈ ${rs(x.total)}</b>${x.previa ? `<span class="sub">já na prévia ${rs(x.previa)}</span>` : ''}</td></tr>`).join('')}
     </tbody></table></div>` : ''}
   <p class="nota">${prev.base.length
       ? `O dia a dia é a média de ${prev.base.length} fatura(s) já lida(s) (${prev.base.map(b => mesCurto(b.mes) + ' ' + rs(b.diaADia)).join(', ')}), tirando as parcelas e as assinaturas no cartão.`
@@ -1608,16 +1823,19 @@ async function telaFaturas(){
     <th>Total do banco</th><th>Compras − estornos</th><th>Confere?</th><th>Lançado</th><th>Situação</th><th></th></tr></thead><tbody>
     ${lista.map(f => `<tr>
       <td><b>${f.mes ? mesCurto(f.mes) : '—'}</b></td>
-      <td>${esc(f.cartao)}<span class="sub">${esc(f.arquivo_nome || '')}</span></td>
+      <td>${cards.length ? `<select onchange="mudarCartaoFatura('${f.id}', this.value)" style="font-size:12px;max-width:160px">
+          <option value="">${esc([f.banco, f.conta].filter(Boolean).join(' · ') || '— cartão? —')}</option>
+          ${cards.filter(c => c.ativo !== false || c.id === f.cartao_id).map(c => `<option value="${c.id}"${c.id === f.cartao_id ? ' selected' : ''}>${esc(c.nome)}</option>`).join('')}</select>`
+        : esc(f.cartao)}<span class="sub">${esc(f.arquivo_nome || '')}</span></td>
       <td><input type="date" value="${f.vencimento || ''}" onchange="mudarVencimentoFatura('${f.id}', this.value)" style="font-size:12px"></td>
       <td><input type="number" step="0.01" value="${f.total_fatura ?? ''}" placeholder="—" style="width:110px;font-size:12px"
         onchange="mudarTotalFatura('${f.id}', this.value)"></td>
       <td style="white-space:nowrap">${rs(f.soma)}</td>
-      <td style="white-space:nowrap">${confere(f)}</td>
+      <td style="white-space:nowrap">${f.previa ? '<span class="sub" style="margin:0">prévia: sem total</span>' : confere(f)}</td>
       <td style="white-space:nowrap">${f.situacao === 'importado' ? rs(f.lancado) : '<span class="sub" style="margin:0;color:var(--warn)">falta conferir</span>'}</td>
       <td>${situacao(f)}</td>
       <td style="white-space:nowrap"><a class="lnk" href="#/extrato/${f.id}">abrir</a> ·
-        ${f.paga_em ? `<a class="lnk" style="cursor:pointer" onclick="marcarFaturaPaga('${f.id}', false)">desfazer pago</a>`
+        ${f.previa ? '' : f.paga_em ? `<a class="lnk" style="cursor:pointer" onclick="marcarFaturaPaga('${f.id}', false)">desfazer pago</a>`
                     : `<a class="lnk" style="cursor:pointer" onclick="marcarFaturaPaga('${f.id}', true)">paguei</a>`}</td></tr>`).join('')}
     </tbody></table></div>` : '<div class="vazio">Nenhuma fatura lida ainda.</div>'}
   <p class="nota">"Compras − estornos" é a soma das linhas lidas, sem o pagamento da fatura anterior. Se não bater
@@ -1628,10 +1846,10 @@ async function telaFaturas(){
   <p class="meta"><b>Estimativa</b>, pela regra de cada programa: compras menos estornos de cada fatura lida, sem IOF,
     anuidade, juros e tarifas, que em regra não pontuam. O número oficial é o saldo no site do programa — anote-o aqui
     quando conferir.</p>
-  ${(progs || []).map(p => quadroPontos(p, lista)).join('') || '<div class="vazio">Nenhum programa cadastrado.</div>'}
+  ${(progs || []).map(p => quadroPontos(p, validas.filter(f => !f.previa))).join('') || '<div class="vazio">Nenhum programa cadastrado.</div>'}
   <div style="padding:10px 18px;border-top:1px solid var(--ln);display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
     <input id="pt-nome" placeholder="programa (ex.: Livelo)" style="min-width:150px">
-    <select id="pt-cartao" title="de qual cartão"><option value="">todas as faturas</option>${rotulos.map(r => `<option>${esc(r)}</option>`).join('')}</select>
+    <select id="pt-cartao" title="de qual cartão"><option value="">todas as faturas</option>${ativos.map(c => `<option value="${c.id}">${esc(c.nome)}</option>`).join('')}</select>
     <input id="pt-pts" type="number" step="0.1" placeholder="pontos" style="width:80px">
     <select id="pt-unid"><option value="dolar">por dólar</option><option value="real">por real</option></select>
     <input id="pt-dolar" type="number" step="0.01" placeholder="dólar a R$" style="width:100px">
@@ -1664,7 +1882,7 @@ const pontosDe = (p, base) => Math.floor(p.unidade === 'real' ? base * Number(p.
   : base / Number(p.dolar || 1) * Number(p.pts_por_unidade));
 function quadroPontos(p, lista){
   const mesHoje = hojeLocal().slice(0,7), desde = mesMais(mesHoje, -11);
-  const fs = lista.filter(f => f.mes && (!p.cartao || f.cartao === p.cartao))
+  const fs = lista.filter(f => f.mes && (p.cartao_id ? f.cartao_id === p.cartao_id : (!p.cartao || f.cartao === p.cartao)))
     .map(f => { const base = baseDePontos(f.linhas); return { ...f, base, pts: pontosDe(p, base) }; });
   const ano = fs.filter(f => f.mes >= desde);
   const totAno = ano.reduce((a, f) => a + f.pts, 0);
@@ -1675,7 +1893,7 @@ function quadroPontos(p, lista){
   const campo = (k, v, attrs) => `<input ${attrs} value="${v ?? ''}" onchange="mudarPontos('${p.id}','${k}',this.value)" style="font-size:12px">`;
   return `<div style="padding:12px 18px;border-top:1px solid var(--ln)">
     <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline">
-      <div><b style="font-size:15px">${esc(p.nome)}</b> <span class="sub" style="display:inline">· ${p.cartao ? esc(p.cartao) : 'todas as faturas'}
+      <div><b style="font-size:15px">${esc(p.nome)}</b> <span class="sub" style="display:inline">· ${p.cartao_id ? esc(cartaoDe(p.cartao_id)?.nome || 'cartão') : p.cartao ? esc(p.cartao) : 'todas as faturas'}
         · ${Number(p.pts_por_unidade)} ponto(s) por ${p.unidade === 'real' ? 'real' : 'dólar a ' + rs(p.dolar)}</span></div>
       <a class="lnk" style="color:var(--crit);cursor:pointer" onclick="apagarPrograma('${p.id}')">apagar</a></div>
     <div class="kpis" style="margin:8px 0">
@@ -1699,7 +1917,7 @@ window.novoProgramaPontos = async () => {
   const v = k => document.getElementById(k).value.trim();
   if (!v('pt-nome')) return alert('Dê o nome do programa.');
   if (!(Number(v('pt-pts')) > 0)) return alert('Informe quantos pontos o cartão dá.');
-  const { error } = await sb.from('pessoal_pontos').insert({ familia_id: PES.fam, nome: v('pt-nome'), cartao: v('pt-cartao') || null,
+  const { error } = await sb.from('pessoal_pontos').insert({ familia_id: PES.fam, nome: v('pt-nome'), cartao_id: v('pt-cartao') || null,
     unidade: v('pt-unid'), pts_por_unidade: Number(v('pt-pts')), dolar: Number(v('pt-dolar')) || 5.5,
     valor_milheiro: v('pt-mil') ? Number(v('pt-mil')) : null, validade_meses: v('pt-val') ? Number(v('pt-val')) : null });
   if (error) return alert('Não deu para cadastrar: ' + error.message);
@@ -1720,6 +1938,44 @@ window.apagarPrograma = async (id) => {
   if (!confirm('Apagar este programa de pontos? As faturas não mudam; some só a estimativa.')) return;
   const { error } = await sb.from('pessoal_pontos').delete().eq('id', id);
   if (error) return alert('Não deu para apagar: ' + error.message);
+  telaFaturas();
+};
+/* ---- Cartões (banco/83). */
+window.novoCartaoCredito = async () => {
+  const v = k => document.getElementById(k).value.trim();
+  if (!v('cc-nome')) return alert('Dê o nome do cartão (ex.: Itaú Black).');
+  const dia = k => v(k) ? Number(v(k)) : null;
+  if ([dia('cc-fech'), dia('cc-venc')].some(d => d !== null && !(d >= 1 && d <= 31))) return alert('Os dias vão de 1 a 31.');
+  const { error } = await sb.from('pessoal_cartao_credito').insert({ familia_id: PES.fam, nome: v('cc-nome'),
+    titular_id: v('cc-tit') || null, dia_fechamento: dia('cc-fech'), dia_vencimento: dia('cc-venc') });
+  if (error) return alert('Não deu para cadastrar: ' + error.message);
+  telaFaturas();
+};
+window.mudarCartaoCredito = async (id, campo, valor) => {
+  let mud;
+  if (campo === 'nome') { if (!valor.trim()) return alert('O nome não pode ficar vazio.'); mud = { nome: valor.trim() }; }
+  else if (campo === 'titular_id') mud = { titular_id: valor || null };
+  else if (campo === 'ativo') mud = { ativo: valor === 'sim' };
+  else if (campo === 'dia_fechamento' || campo === 'dia_vencimento') {
+    const n = valor === '' ? null : Number(valor);
+    if (n !== null && !(Number.isInteger(n) && n >= 1 && n <= 31)) return alert('O dia vai de 1 a 31.');
+    mud = { [campo]: n };
+  } else return;
+  const { error } = await sb.from('pessoal_cartao_credito').update(mud).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  telaFaturas();
+};
+/* Dizer de qual cartão é uma fatura já lida. Sem vencimento escrito, o mês dela passa a sair
+   dos dias do cartão, e as compras dela vão junto. */
+window.mudarCartaoFatura = async (id, cid) => {
+  const { data: f } = await sb.from('pessoal_extrato').select('tipo,vencimento,periodo_fim,linhas,banco,conta,previa').eq('id', id).maybeSingle();
+  if (!f) return telaFaturas();
+  const doc = { ...f, cartao_id: cid || null };
+  completarComCartao(doc, f.linhas);
+  const { error } = await sb.from('pessoal_extrato').update({ cartao_id: doc.cartao_id, vencimento: doc.vencimento || null }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  const comp = compDaFatura(doc);
+  if (comp) await sb.from('pessoal_lancamento').update({ competencia: comp }).eq('extrato_id', id);
   telaFaturas();
 };
 window.mudarVencimentoFatura = async (id, v) => {
@@ -1776,10 +2032,15 @@ async function telaPessoal(){
     <div class="kpi ${c.sobra<0?'al':''}"><div class="n">${rs(c.sobra)}</div><div class="l">sobra</div></div>
   </div>
 
-  ${(() => { const fs = EXTRATOS.filter(x => x.tipo === 'fatura' && mesDaFatura(x) === PESMES);
+  ${(() => { const L = lembretesFatura(PES.cartoesCredito, EXTRATOS.filter(x => x.tipo === 'fatura'));
+    return L.length ? `<div class="card"><h2>Lembretes do cartão</h2><div style="padding:0 18px 12px">${pintarLembretes(L)}
+      <a href="#/faturas">Ir para as faturas →</a></div></div>` : ''; })()}
+
+  ${(() => { const fs = faturasValidas(EXTRATOS.filter(x => x.tipo === 'fatura')).filter(x => mesDaFatura(x) === PESMES);
     return `<div class="card"><h2>Fatura do cartão em ${mesBr(PESMES).split(' de ')[0]}</h2><div style="padding:0 18px 16px">
-      ${fs.length ? fs.map(x => `<p style="margin:0 0 4px"><b>${rs(Number(x.total_fatura) || somaFatura(x.linhas))}</b>
-        · ${esc([x.banco, x.conta].filter(Boolean).join(' · ') || x.arquivo_nome || 'cartão')}
+      ${fs.length ? fs.map(x => `<p style="margin:0 0 4px"><b>${rs(x.previa ? somaFatura(x.linhas) : (Number(x.total_fatura) || somaFatura(x.linhas)))}</b>
+        · ${esc(cartaoDe(x.cartao_id)?.nome || [x.banco, x.conta].filter(Boolean).join(' · ') || x.arquivo_nome || 'cartão')}
+        ${x.previa ? ' · <span style="color:var(--warn)">prévia, compras até agora</span>' : ''}
         ${x.vencimento ? ' · vence ' + br(x.vencimento) : ''} ·
         ${x.paga_em ? '<span style="color:var(--ok)">paga</span>' : '<span style="color:var(--warn)">a pagar</span>'}
         ${x.situacao === 'importado' ? '' : ' · <span style="color:var(--warn)">falta conferir e lançar</span>'}</p>`).join('')
@@ -2420,7 +2681,7 @@ const CATS_PADRAO = ['Mercado','Comer fora','Farmácia','Combustível','Transpor
                      'Lazer','Compras','Educação','Presentes','Outros'];
 function orcamentoDoMes(){
   const mesHoje = hojeLocal().slice(0,7);
-  const porFatura = EXTRATOS.some(x => x.tipo === 'fatura' && x.situacao === 'importado' && mesDaFatura(x) === PESMES);
+  const porFatura = EXTRATOS.some(x => x.tipo === 'fatura' && !x.previa && x.situacao === 'importado' && mesDaFatura(x) === PESMES);
   const conta = l => l.tipo === 'saida' && !l.projeto_id && !l.meta_id && !l.financiamento_id;
   /* Mês que já passou mas não tem nada lançado não está "fechado em zero": a fatura dele só
      não foi lida. Continua aberto, e a previsão vem da média. */
