@@ -8403,12 +8403,13 @@ function linhaLanc(l, aberto){
         : ` <a class="btn" style="text-decoration:none" href="#/notas?lanc=${l.id}" title="emitir NFS-e deste recebimento">Nota</a>`) : (l.nota_fiscal_id ? ' <span class="pill cin" title="lançado ao emitir a nota com parceria">repasse</span>' : '')}`}</td></tr>`;
 }
 async function telaFinanceiro(){
-  const [lc, ct, cl, nf, pa] = await Promise.all([
+  const [lc, ct, cl, nf, pa, pfc] = await Promise.all([
     sb.from('lancamento').select('*,categoria:categoria_id(nome),cliente:cliente_id(nome)').order('vencimento'),
     sb.from('categoria_financeira').select('id,nome,tipo').order('nome'),
     sb.from('cliente').select('id,nome').order('nome'),
     sb.from('nota_fiscal').select('id,lancamento_id,numero_nfse,situacao').not('lancamento_id','is',null).in('situacao',['rascunho','enviando','emitida']),
     sb.from('parceiro').select('id,nome,escritorio,razao_social,cnpj,oab,uf_oab,percentual_padrao,ativo').order('nome'),
+    sb.from('preferencia').select('valor').eq('chave','cenarios').maybeSingle(),
   ]);
   if (lc.error) return erro(lc.error.message);
   // recebimento → nota: emitida vale mais que rascunho
@@ -8437,6 +8438,7 @@ async function telaFinanceiro(){
     <div class="kpi ${recMes-pagMes<0?'al':''}"><div class="n">${rs(recMes-pagMes)}</div><div class="l">saldo do mês</div></div>
   </div>
   ${atras.length?`<div class="aviso"><b>${atras.length} lançamento(s) vencido(s) e em aberto</b>, somando ${rs(soma(atras))}.</div>`:''}
+  ${cenReservaCard(cenReserva(LANC, pfc.data?.valor))}
   ${finRelCard()}
 
   <div class="card"><h2>Novo lançamento</h2>
@@ -18440,7 +18442,7 @@ let CEN = null;
    até hoje. O escritório passou a registrar tudo em 12/2026 sem saber o saldo de antes: começa em zero. */
 const CEN_DESDE = '2026-12-01';
 const CEN_PADRAO = { caixa: 0, reserva: 10000, meses: 18, casos: 2, ticket: 3000, parcelas: 4, defasagem: 1,
-  imposto: 6, extras: 0, retirada: 0, trafego: 0, trafego_inicio: 1, trafego_meses: 6, ads_baixo: 0, ads_medio: 1, ads_alto: 2 };
+  imposto: 6, extras: 0, retirada: 0, guarda_exito: 20, trafego: 0, trafego_inicio: 1, trafego_meses: 6, ads_baixo: 0, ads_medio: 1, ads_alto: 2 };
 /* O que muda de um cenário para outro: quantos casos novos entram (sobre a premissa),
    quanto do que está lançado de fato se recebe, quanto do que está atrasado se recupera
    e quantos clientes o anúncio traz (cada cenário lê o seu campo). */
@@ -18457,6 +18459,33 @@ const cenImposto = l => /imposto|simples nacional|\bdas\b/i.test((l.categoria?.n
 const cenProprio = l => Number(l.valor || 0) * (l.tipo === 'entrada' && l.parceiro_id && Number(l.percentual_parceiro) > 0 ? 1 - Number(l.percentual_parceiro) / 100 : 1);
 const cenK = v => (Math.abs(v) >= 1e4 ? 'R$ ' + (v / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mil' : 'R$ ' + Math.round(v).toLocaleString('pt-BR'));
 
+/* A regra da reserva (02/12/2026): de cada êxito recebido, 20% ficam na conta do escritório até
+   o caixa registrado chegar à reserva. O sistema não mexe em dinheiro; ele mostra quanto deveria
+   ter ficado e quanto falta. Só enxerga o êxito lançado na categoria "Honorários de êxito". */
+const cenEhExito = l => l.tipo === 'entrada' && /êxito|exito/i.test(l.categoria?.nome || '');
+function cenReserva(L, pref){
+  const p = Object.assign({}, CEN_PADRAO, pref || {}), desde = p.caixa_desde || CEN_DESDE, H = hoje();
+  const pagos = L.filter(l => l.situacao === 'pago' && l.pagamento && l.pagamento >= desde && l.pagamento <= H && !/cancel/.test(l.situacao || ''));
+  const caixa = cenR2((Number(p.caixa) || 0) + pagos.reduce((t, l) => t + (l.tipo === 'entrada' ? 1 : -1) * Number(l.valor || 0), 0));
+  const ex = pagos.filter(cenEhExito).sort((a, b) => String(a.pagamento).localeCompare(String(b.pagamento)));
+  const exitos = cenR2(ex.reduce((t, l) => t + cenProprio(l), 0)), pct = Number(p.guarda_exito) || 0, meta = Number(p.reserva) || 0;
+  return { meta, desde, caixa, ex, exitos, pct, devido: cenR2(exitos * pct / 100), falta: cenR2(Math.max(0, meta - caixa)), completa: meta > 0 && caixa >= meta };
+}
+function cenReservaCard(R){
+  if (!R.meta) return '';
+  const barra = Math.max(0, Math.min(100, Math.round(R.caixa / R.meta * 100)));
+  return `<div class="card"><h2>Reserva do escritório</h2>
+    <div style="padding:0 18px 6px"><div style="height:10px;border-radius:6px;background:var(--s0);overflow:hidden">
+      <div style="height:100%;width:${barra}%;background:${R.completa ? 'var(--good)' : 'var(--warn)'}"></div></div>
+      <p class="sub" style="margin:6px 0 0">${rs(R.caixa)} de ${rs(R.meta)} · caixa registrado desde ${br(R.desde)}</p></div>
+    <p class="nota">${R.completa
+      ? `<b style="color:var(--good)">Reserva completa.</b> A regra de guardar ${R.pct}% de cada êxito pode parar; a próxima meta é ${rs(R.meta * 2)}.`
+      : `Regra: <b>guardar ${R.pct}% de cada êxito</b> na conta do escritório até completar. Faltam <b>${rs(R.falta)}</b>.
+         ${R.ex.length ? `Desde ${br(R.desde)} entraram ${R.ex.length} êxito(s), somando ${rs(R.exitos)} (parte do escritório):
+           <b>${rs(R.devido)}</b> deveriam ter ficado. ${R.ex.slice(-3).map(l => `${esc(l.cliente?.nome || l.descricao || 'êxito')} (${br(l.pagamento)}): guardar ${rs(cenR2(cenProprio(l) * R.pct / 100))}`).join(' · ')}.`
+         : `Nenhum êxito recebido desde ${br(R.desde)}. Ao dar baixa no próximo, deixe ${R.pct}% dele na conta do escritório.`}
+         Lance o êxito na categoria "Honorários de êxito": é por ela que a regra o reconhece.`}</p></div>`;
+}
 function cenDados(L){
   const H = hoje(), mes0 = H.slice(0, 7);
   const soma = a => cenR2(a.reduce((t, l) => t + Number(l.valor || 0), 0));
@@ -18474,8 +18503,8 @@ function cenDados(L){
     if (l.tipo === 'saida' && finEhRepasse(l)) continue;   // a parte do parceiro já sai em cenProprio
     const v = cenProprio(l);
     if (l.vencimento < H) { if (l.tipo === 'entrada') atrasoEnt += v; else atrasoSai += v; continue; }
-    const m = String(l.vencimento).slice(0, 7), x = porMes[m] || (porMes[m] = { ent: 0, sai: 0, imp: 0 });
-    if (l.tipo === 'entrada') x.ent += v; else if (cenImposto(l)) x.imp += v; else x.sai += v;
+    const m = String(l.vencimento).slice(0, 7), x = porMes[m] || (porMes[m] = { ent: 0, sai: 0, imp: 0, exito: 0 });
+    if (l.tipo === 'entrada') { x.ent += v; if (cenEhExito(l)) x.exito += v; } else if (cenImposto(l)) x.imp += v; else x.sai += v;
   }
   const prox = [1, 2, 3, 4, 5, 6].map(i => (porMes[cenMesMais(mes0, i)] || { sai: 0 }).sai).sort((a, b) => a - b);
   const baseFixa = cenR2((prox[2] + prox[3]) / 2);
@@ -18500,7 +18529,7 @@ function cenProjetar(c, p, trafego = Number(p.trafego) || 0, inicio = Number(p.t
   const adsCasos = Number(p[c.ads]) || 0, tIni = Math.max(1, Math.round(inicio)) - 1, tFim = tIni + Math.max(1, Math.round(p.trafego_meses) || 1);
   const linhas = []; let caixa = (Number(p.caixa) || 0) + (CEN.saldo || 0), entAnt = 0;
   for (let i = 0; i < N; i++) {
-    const m = cenMesMais(D.mes0, i), reg = D.porMes[m] || { ent: 0, sai: 0, imp: 0 };
+    const m = cenMesMais(D.mes0, i), reg = D.porMes[m] || { ent: 0, sai: 0, imp: 0, exito: 0 };
     let novos = 0, deAds = 0;
     for (let j = 0; j <= i; j++) { const k = i - j - def; if (k < 0 || k >= parc) continue;
       novos += casos * ticket / parc; if (trafego > 0 && j >= tIni && j < tFim) deAds += adsCasos * ticket / parc; }
@@ -18512,7 +18541,9 @@ function cenProjetar(c, p, trafego = Number(p.trafego) || 0, inicio = Number(p.t
     const custo = fixa + imp + (Number(p.extras) || 0) + ads + (i === 0 ? D.atrasoSai : 0);
     /* Retirada do sócio: a parte do que SOBRA no mês (entrou menos custou) que vai para a conta
        pessoal. Só existe em mês de sobra: em mês de prejuízo ninguém retira, o caixa é que paga. */
-    const ret = Math.max(0, ent - custo) * Math.min(100, Math.max(0, Number(p.retirada) || 0)) / 100;
+    // enquanto o caixa está abaixo da reserva, a parte combinada de cada êxito fica antes de qualquer retirada
+    const guarda = caixa < (Number(p.reserva) || 0) ? (reg.exito || 0) * c.recebe * (Number(p.guarda_exito) || 0) / 100 : 0;
+    const ret = Math.max(0, ent - custo - guarda) * Math.min(100, Math.max(0, Number(p.retirada) || 0)) / 100;
     const sai = custo + ret;
     caixa += ent - sai; entAnt = ent;
     linhas.push({ m, ent: cenR2(ent), lancado: cenR2(reg.ent * c.recebe), novos: cenR2(novos), deAds: cenR2(deAds),
@@ -18605,6 +18636,7 @@ async function telaCenarios(){
       ${campo('reserva', 'Reserva que não fura (R$)', '0.01', 'abaixo disso o mês aparece em vermelho')}
       ${campo('extras', 'Outras despesas/mês (R$)', '0.01', 'o que não está lançado: contratação, aluguel novo')}
       ${campo('retirada', 'Retirada (% da sobra do mês)', '1', 'quanto do que sobra no mês vai para a conta pessoal; 100 = tira tudo o que sobra')}
+      ${campo('guarda_exito', 'Guardar de cada êxito (%)', '1', 'fica no escritório antes da retirada, até o caixa chegar à reserva')}
       ${campo('imposto', 'Simples sobre o recebido (%)', '0.1')}
       ${campo('meses', 'Meses à frente', '1')}
     </div>
@@ -18674,6 +18706,7 @@ function cenPintar(){
   const custoAds = tr * Math.max(1, Math.round(p.trafego_meses) || 1), empate = Number(p.ticket) > 0 ? tr / Number(p.ticket) : 0;
   const voltaAds = real.linhas.reduce((t, l) => t + l.deAds, 0);
   alvo.innerHTML = `
+  ${cenReservaCard(cenReserva(CEN.L, p))}
   <div class="kpis">
     ${k(rs(caixaHoje), `caixa hoje pelo sistema (desde ${br(desde)})`, caixaHoje < res ? 'al' : '')}
     ${R.map(({ c, r }) => k(rs(r.fundo.caixa), `ponto mais baixo · ${c.nome.toLowerCase()} (${cenRot(r.fundo.m)})`, r.fundo.caixa < res ? 'al' : '')).join('')}
