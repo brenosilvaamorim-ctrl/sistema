@@ -1327,6 +1327,54 @@ async function resumoParcelas(){
       <a href="#/parcelas">Ver o painel →</a></p>`;
   } catch (e) { alvo.textContent = ''; }
 }
+/* ============================================================ PREVISÃO DAS FATURAS
+   Quanto vem nas próximas faturas, somando três partes:
+     parcelas    → as compras parceladas já vistas nas faturas lidas (o painel de parcelas);
+     assinaturas → as contas fixas marcadas "no cartão";
+     dia a dia   → a média das últimas faturas lidas, tirando delas as parcelas e as assinaturas.
+   O total fica certo mesmo com as assinaturas ainda marcadas "por fora": nesse caso elas não
+   são descontadas da média e aparecem dentro do dia a dia. O que a conta não sabe: compra
+   parcelada nova feita depois da última fatura lida, e mês fora do comum. */
+async function previsaoFaturas(qtd = 3){
+  const mesHoje = hojeLocal().slice(0,7);
+  const [par, { data: fats }] = await Promise.all([dadosParcelas(),
+    sb.from('pessoal_extrato').select('vencimento,periodo_fim,linhas').eq('tipo', 'fatura').order('criado_em', { ascending: false }).limit(60)]);
+  const porMes = {};
+  for (const f of (fats || [])) { const m = mesDaFatura(f); if (!m) continue; (porMes[m] = porMes[m] || []).push(f); }
+  /* Assinaturas no cartão que valem num mês (respeitam início e fim de cada uma). */
+  const assinDe = m => recorrentesDoMes(m).filter(r => r.forma === 'cartao').reduce((a, r) => a + Number(r.valor), 0);
+  /* Primeira fatura ainda não lida, deste mês em diante. */
+  let ini = mesHoje; while (porMes[ini]) ini = mesMais(ini, 1);
+  /* O dia a dia de cada fatura já lida, das mais recentes para trás, até três. */
+  const base = Object.keys(porMes).filter(m => m < ini).sort().reverse().slice(0, 3).map(m => {
+    const linhas = porMes[m].flatMap(f => f.linhas || []);
+    const total = somaFatura(linhas);
+    const parc = linhas.filter(l => l.tipo === 'saida' && parcDe(l)).reduce((a, l) => a + Number(l.valor), 0);
+    return { mes: m, total, diaADia: Math.max(0, total - parc - assinDe(m)) };
+  });
+  const diaADia = base.length ? Math.round(base.reduce((a, b) => a + b.diaADia, 0) / base.length * 100) / 100 : null;
+  const parcDoMes = m => (par.meses.find(x => x.mes === m) || {}).valor
+    ?? Math.round(par.ativas.filter(c => c.ini <= m && c.fim >= m).reduce((a, c) => a + c.valor, 0) * 100) / 100;
+  const meses = Array.from({ length: qtd }, (_, i) => mesMais(ini, i)).map(m => {
+    const parcelas = parcDoMes(m), assinaturas = assinDe(m);
+    return { mes: m, parcelas, assinaturas, diaADia,
+      total: Math.round((parcelas + assinaturas + (diaADia || 0)) * 100) / 100 };
+  });
+  return { ini, meses, base, diaADia };
+}
+/* A linha da previsão no cartão "Fatura do cartão" do Dinheiro, para o mês sem fatura lida. */
+async function resumoPrevisao(){
+  const alvo = document.getElementById('fat-prev'); if (!alvo) return;
+  try {
+    const p = await previsaoFaturas(12);
+    const x = p.meses.find(m => m.mes === PESMES);
+    if (!x) return alvo.innerHTML = '';
+    alvo.innerHTML = `<p style="margin:0 0 4px">Previsão: <b>≈ ${rs(x.total)}</b>
+      <span class="sub" style="display:inline">· parcelas ${rs(x.parcelas)} · assinaturas ${rs(x.assinaturas)} ·
+      dia a dia ${p.diaADia === null ? '<i>sem fatura lida para tirar a média</i>' : rs(x.diaADia)}</span></p>`;
+  } catch (e) { alvo.textContent = ''; }
+}
+
 async function telaParcelas(){
   if (!PES) await carregarPessoal();
   app.innerHTML = menu('dinheiro') + '<main><p class="meta">montando…</p></main>';
@@ -1405,6 +1453,7 @@ async function telaFaturas(){
   const proximo = lista.filter(f => f.mes === mesMais(mesAtual, 1));
   const totalDe = L => L.reduce((a, f) => a + (Number(f.total_fatura) || f.soma), 0);
   const cats = Object.fromEntries(PES.cats.map(c => [c.id, c.nome]));
+  const prev = await previsaoFaturas(3);
 
   app.innerHTML = menu('faturas') + `
   <main><h1>Faturas do cartão</h1>
@@ -1417,6 +1466,17 @@ async function telaFaturas(){
     <div class="kpi"><div class="n">${proximo.length ? rs(totalDe(proximo)) : '—'}</div><div class="l">já lida(s) para ${mesBr(mesMais(mesAtual, 1)).split(' de ')[0]}</div></div>
     <div class="kpi"><div class="n">${PES.regras.length}</div><div class="l">nome(s) que o sistema já sabe</div></div>
   </div>
+
+  <div class="card"><h2>Próximas faturas (previsão)</h2>
+  ${prev.meses.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Fatura</th><th>Parcelas</th><th>Assinaturas</th><th>Dia a dia</th><th>Previsão</th></tr></thead><tbody>
+    ${prev.meses.map(x => `<tr><td><b>${mesCurto(x.mes)}</b></td><td>${rs(x.parcelas)}</td><td>${rs(x.assinaturas)}</td>
+      <td>${prev.diaADia === null ? '—' : rs(x.diaADia)}</td><td><b>≈ ${rs(x.total)}</b></td></tr>`).join('')}
+    </tbody></table></div>` : ''}
+  <p class="nota">${prev.base.length
+      ? `O dia a dia é a média de ${prev.base.length} fatura(s) já lida(s) (${prev.base.map(b => mesCurto(b.mes) + ' ' + rs(b.diaADia)).join(', ')}), tirando as parcelas e as assinaturas no cartão.`
+      : '<b>Ainda não há fatura lida</b> para tirar a média do dia a dia: por enquanto a previsão só soma parcelas e assinaturas.'}
+    Não entram compra parcelada nova feita depois da última fatura lida nem gasto fora do comum.
+    ${PES.recs.some(r => r.forma === 'cartao') ? '' : ' Nenhuma conta fixa está marcada "no cartão": se as assinaturas vêm na fatura, marque-as no Dinheiro, em Contas fixas.'}</p></div>
 
   <div class="card"><h2>Mandar fatura nova</h2>
     <p class="nota">PDF, OFX ou CSV. O sistema lê, aplica os nomes que já sabe e mostra tudo para conferir antes de lançar.</p>
@@ -1520,7 +1580,8 @@ async function telaPessoal(){
         ${x.vencimento ? ' · vence ' + br(x.vencimento) : ''} ·
         ${x.paga_em ? '<span style="color:var(--ok)">paga</span>' : '<span style="color:var(--warn)">a pagar</span>'}
         ${x.situacao === 'importado' ? '' : ' · <span style="color:var(--warn)">falta conferir e lançar</span>'}</p>`).join('')
-        : '<p class="nota" style="margin:0">Nenhuma fatura lida que vença neste mês.</p>'}
+        : `<p class="nota" style="margin:0 0 4px">Nenhuma fatura lida que vença neste mês.</p>
+           ${PESMES >= hojeLocal().slice(0,7) ? '<div id="fat-prev"><span class="sub">calculando a previsão…</span></div>' : ''}`}
       <a href="#/faturas">Ver as faturas →</a></div></div>`; })()}
 
   <div class="card"><h2>Compras parceladas</h2><div id="parc-resumo" style="padding:0 18px 16px"><span class="sub">calculando…</span></div></div>
@@ -1891,6 +1952,7 @@ async function telaPessoal(){
   </div>
   </main>` + rodape();
   resumoParcelas();
+  resumoPrevisao();
 }
 function gastoProjTotal(id){ return PES.__projTot?.[id] ?? 0; }
 
