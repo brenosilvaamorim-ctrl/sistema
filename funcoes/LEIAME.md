@@ -74,6 +74,15 @@ primeiro escritório da tabela). `google-sync` lê prazos, eventos e prescriçõ
 da conta, e pula a conta cujo dono saiu da equipe ou foi desativado — pela chave de serviço, sem
 esse filtro, qualquer Google conectado (família, parceira) recebia a agenda inteira.
 
+**`whatsapp-bot`, desde 03/12/2026:** o `funcoes/whatsapp-bot.ts` do repositório era a versão de
+setembro; a que estava no Supabase era a de 05/11 (vigia do lead parado, medição do clique do
+anúncio, transcrição de áudio), mantida numa pasta de trabalho fora do Git. A de novembro é a que
+vale e agora está aqui, com o modelo padrão no Opus 5.5. As migrações dela ficaram em
+`banco/bot-whatsapp/`. Além do webhook do Z-API, ela responde ao relógio do banco
+(`?vigia=`, segredo `vigia_segredo` no cofre), a cada 15 minutos. Ao implantar pelo editor do
+painel, confira os acentos depois: a cópia anterior entrou com o UTF-8 lido como MacRoman
+("—" virava "‚Äî"), e isso chegava aos e-mails e às mensagens ao cliente.
+
 `migrar-08` foi apagada do repositório em 03/12/2026: rodava DDL sem conferir ninguém e
 devolvia o `agenda_token`. Se ainda existir no Supabase, apagar lá também.
 

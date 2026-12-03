@@ -38,6 +38,19 @@ const ZAPI_CABECALHO = { "Content-Type": "application/json", "Client-Token": Den
 const SISTEMA_URL = Deno.env.get("SISTEMA_URL") ?? "https://sistema.brenosamorimadvocacia.com.br";
 const ENDERECO = Deno.env.get("BOT_ENDERECO") ?? "Rua do Cajueiro, 160, Sala 6, Centro, Petrolina - PE, 56304-420";
 
+// A primeira mensagem de toda conversa. É texto fixo, não da IA: a porta de entrada do
+// escritório não deve mudar de conversa para conversa. A IA assume a partir da resposta.
+const SAUDACAO = Deno.env.get("BOT_SAUDACAO") ??
+  "Olá, tudo bem? Como podemos ajudar?";
+
+// A assistente não ouve áudios. Ela pede o relato por escrito uma vez; se a pessoa
+// insistir no áudio, para de insistir, avisa o Dr. Breno e colhe só nome e cidade.
+// Texto fixo, como a saudação: é resposta a uma limitação conhecida, não conversa.
+const AUDIO_PEDE_TEXTO =
+  "Recebi seu áudio e ele já ficou guardado aqui para o Dr. Breno ouvir. Só que eu não consigo escutar, leio apenas o que vem escrito.\n\nPode me contar, mesmo que em poucas palavras, por aqui? Assim eu registro tudo certinho e adianto o seu atendimento.";
+const AUDIO_ENTREGA =
+  "Sem problema. Deixo seus áudios com o Dr. Breno, que vai ouvir e falar com você pessoalmente, por aqui mesmo.\n\nSó me diga, por gentileza, seu nome e a cidade onde você mora, para eu já deixar registrado.";
+
 // Expediente: dentro dele a assistente só faz a triagem; fora dele, agenda sozinha.
 const EXPEDIENTE = { inicio: 9, fim: 18 }; // seg a sex
 
@@ -146,16 +159,328 @@ function semAcento(s: string): string {
   return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 }
 
+// ============================================================ medição do clique
+// O Google carimba cada clique com um `gclid`. Como o WhatsApp não carrega nada
+// do navegador, a landing guarda o gclid aqui sob um apelido curto e põe só o
+// apelido no texto pronto do link. Quando a triagem termina ou a consulta é
+// marcada, a conversão entra na fila e volta ao Google pelo arquivo abaixo.
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+  "Access-Control-Allow-Headers": "content-type",
+};
+
+const CONVERSAO = {
+  lead: "Lead triado (WhatsApp)",
+  consulta: "Consulta agendada (WhatsApp)",
+};
+
+const CODIGO = /^[a-z0-9]{6}$/;
+const MARCA_REF = /\s*\[ref:\s*([a-z0-9]{6})\]\s*$/i;
+
+// ------------------------------------------------------------ vigia do lead parado
+// Quanto tempo uma conversa pode ficar com a bola do nosso lado antes de virar
+// aviso. Quem veio de anúncio tem prazo menor: aquele clique foi pago.
+const VIGIA = {
+  minPago: Number(Deno.env.get("VIGIA_MIN_PAGO") ?? 45),
+  minGeral: Number(Deno.env.get("VIGIA_MIN_GERAL") ?? 180),
+  // Fora desta faixa o vigia cala a boca: a conversa continua contando como parada
+  // e o aviso sai na primeira passagem dentro do horário.
+  horaDe: Number(Deno.env.get("VIGIA_HORA_DE") ?? 8),
+  horaAte: Number(Deno.env.get("VIGIA_HORA_ATE") ?? 21),
+};
+
+// Transcrição de áudio é de outro fornecedor: a API do Claude não recebe áudio.
+// O endereço fica em variável para a escolha ser do escritório — qualquer serviço
+// com a rota /audio/transcriptions no formato da OpenAI serve. Sem chave, o vigia
+// segue funcionando e manda o link do áudio em vez do texto.
+const AUDIO_API = {
+  url: Deno.env.get("TRANSCRICAO_URL") ?? "https://api.openai.com/v1/audio/transcriptions",
+  chave: Deno.env.get("TRANSCRICAO_CHAVE") ?? "",
+  modelo: Deno.env.get("TRANSCRICAO_MODELO") ?? "whisper-1",
+};
+
+/** Porta pública: a landing avisa que houve um clique de anúncio. */
+async function registrarClique(bruto: string): Promise<Response> {
+  const ok = new Response("ok", { status: 200, headers: CORS });
+  // deno-lint-ignore no-explicit-any
+  let c: any;
+  try { c = JSON.parse(bruto || "{}"); } catch { return ok; }
+
+  const codigo = String(c?.codigo ?? "").toLowerCase();
+  const gclid = String(c?.gclid ?? "");
+  // Endereço aberto: aceita só o que tem a cara certa e descarta o resto calado,
+  // para não virar depósito de lixo de quem encontrar a URL.
+  if (!CODIGO.test(codigo) || gclid.length < 10 || gclid.length > 200) return ok;
+
+  await sb.from("bot_clique")
+    .upsert({ codigo, gclid, pagina: String(c?.pagina ?? "").slice(0, 200) }, { onConflict: "codigo", ignoreDuplicates: true });
+  return ok;
+}
+
+/** Separa o apelido do clique da fala do cliente: ele não deve chegar à IA. */
+function separarRefDoClique(texto: string): { texto: string; codigo: string | null } {
+  const m = texto.match(MARCA_REF);
+  if (!m) return { texto, codigo: null };
+  return { texto: texto.replace(MARCA_REF, "").trim(), codigo: m[1].toLowerCase() };
+}
+
+/** Guarda na conversa o clique que trouxe a pessoa (só na primeira vez). */
+async function guardarGclid(conversaId: string, codigo: string) {
+  const { data } = await sb.from("bot_clique").select("gclid").eq("codigo", codigo).maybeSingle();
+  if (!data?.gclid) return;
+  await sb.from("bot_conversa").update({ gclid: data.gclid }).eq("id", conversaId).is("gclid", null);
+}
+
+/** Põe a conversão na fila. O unique da tabela impede contar a mesma duas vezes. */
+async function registrarConversao(conversaId: string, gclid: string | null | undefined, nome: string) {
+  if (!gclid) return; // veio de outro caminho que não o anúncio
+  await sb.from("bot_conversao")
+    .upsert({ conversa_id: conversaId, gclid, nome }, { onConflict: "conversa_id,nome", ignoreDuplicates: true });
+}
+
+/** Hora no formato que o Google Ads espera, com o fuso em cada linha.
+ *
+ *  A Central de dados — que substituiu o upload programado antigo — lê a
+ *  PRIMEIRA linha do arquivo como cabeçalho das colunas. A linha
+ *  `Parameters:TimeZone=...` do formato velho virava, ali, uma coluna única
+ *  chamada `Parameters_TimeZone_America_Recife`, e o resto do arquivo sumia.
+ *  Por isso o fuso saiu do cabeçalho e passou a viajar grudado em cada data. */
+function horaGoogle(iso: string): string {
+  const d = new Date(Date.parse(iso) - 3 * 3600e3); // America/Recife, sem horário de verão
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ` +
+    `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}-03:00`;
+}
+
+/** O arquivo que o Google Ads importa sozinho. Protegido por segredo no endereço.
+ *
+ *  Vai um arquivo por etapa, e não um só com as duas. A Central de dados cria
+ *  UMA ação de conversão por conexão e importa o arquivo inteiro nela: com os
+ *  dois tipos juntos, quem marcou consulta seria contado duas vezes. Separar na
+ *  origem também evita depender do filtro da interface do Google, que não pode
+ *  ser editado depois de criado.
+ *      /whatsapp-bot/SEGREDO/lead.csv       → só a triagem concluída
+ *      /whatsapp-bot/SEGREDO/consulta.csv   → só a consulta marcada
+ *      /whatsapp-bot/SEGREDO/conversoes.csv → as duas, para conferência manual */
+async function arquivoDeConversoes(chave: string, soEsta?: string): Promise<Response> {
+  const esperado = Deno.env.get("CONVERSOES_SEGREDO") ?? "";
+  if (!esperado || chave.length !== esperado.length) return new Response("não autorizado", { status: 401 });
+  let dif = 0;
+  for (let i = 0; i < chave.length; i++) dif |= chave.charCodeAt(i) ^ esperado.charCodeAt(i);
+  if (dif !== 0) return new Response("não autorizado", { status: 401 });
+
+  // O Google só aceita conversão até 90 dias depois do clique; 60 dias de janela
+  // mantêm o arquivo pequeno e o reenvio é inofensivo (linhas iguais são ignoradas).
+  const desde = new Date(Date.now() - 60 * 24 * 3600e3).toISOString();
+  let q = sb.from("bot_conversao").select("gclid, nome, quando").gte("quando", desde);
+  if (soEsta) q = q.eq("nome", soEsta);
+  const { data, error } = await q.order("quando");
+  if (error) return new Response("erro ao montar o arquivo", { status: 500 });
+
+  // Cabeçalho na primeira linha, sem a diretiva `Parameters:` do formato antigo:
+  // é assim que a Central de dados reconhece as três colunas.
+  const linhas = [
+    "Google Click ID,Conversion Name,Conversion Time",
+    ...(data ?? []).map((c) => `${c.gclid},${c.nome},${horaGoogle(c.quando)}`),
+  ];
+  return new Response(linhas.join("\n") + "\n", {
+    status: 200,
+    headers: { "content-type": "text/csv; charset=utf-8", ...CORS },
+  });
+}
+
+// ============================================================ vigia do lead parado
+// Chamado pelo relógio do banco a cada 15 minutos (banco/29_vigia_lead_parado.sql).
+// Procura conversas em que o cliente falou por último e ninguém respondeu, e manda
+// um aviso por parada. Não escreve para o cliente: quem responde é o Dr. Breno.
+
+async function vigiarLeadsParados(chave: string): Promise<Response> {
+  const esperado = Deno.env.get("VIGIA_SEGREDO") ?? "";
+  if (!esperado || chave.length !== esperado.length) return new Response("não autorizado", { status: 401 });
+  let dif = 0;
+  for (let i = 0; i < chave.length; i++) dif |= chave.charCodeAt(i) ^ esperado.charCodeAt(i);
+  if (dif !== 0) return new Response("não autorizado", { status: 401 });
+
+  // De madrugada o aviso não serve para nada e ainda acorda quem o recebe. A conversa
+  // continua contando como parada: o aviso sai na primeira passagem do dia.
+  const agora = agoraLocal();
+  if (agora.hora < VIGIA.horaDe || agora.hora >= VIGIA.horaAte) {
+    return json({ ok: true, fora_do_horario: true });
+  }
+
+  const { data, error } = await sb.rpc("bot_leads_parados", {
+    p_min_pago: VIGIA.minPago,
+    p_min_geral: VIGIA.minGeral,
+  });
+  if (error) {
+    console.error("vigia: não consegui listar os parados", error);
+    return new Response("erro no vigia", { status: 500 });
+  }
+
+  const parados = data ?? [];
+  let avisados = 0;
+  for (const l of parados) {
+    try {
+      await avisarLeadParado(l);
+      await sb.from("bot_conversa")
+        .update({ parado_avisado_em: new Date().toISOString() })
+        .eq("id", l.conversa_id);
+      avisados++;
+    } catch (e) {
+      // Um aviso que falha não derruba os outros, e a conversa fica sem a marca de
+      // avisada de propósito: a próxima volta do relógio tenta de novo.
+      console.error("vigia: falha ao avisar", l.conversa_id, e);
+    }
+  }
+  return json({ ok: true, parados: parados.length, avisados });
+}
+
+/** Os áudios que o escritório ainda não tratou, já com transcrição e link para ouvir. */
+async function audiosPendentes(conversaId: string) {
+  const { data } = await sb.from("bot_mensagem")
+    .select("id, midia_path, transcricao, criado_em")
+    .eq("conversa_id", conversaId).eq("direcao", "entrada").eq("tipo", "audio")
+    .not("midia_path", "is", null)
+    .order("criado_em", { ascending: false }).limit(5);
+
+  const lista = (data ?? []).reverse() as
+    { id: string; midia_path: string; transcricao: string | null; link?: string | null }[];
+  for (const a of lista) {
+    if (!a.transcricao) a.transcricao = await transcrever(a.midia_path, a.id);
+    a.link = await linkDoAudio(a.midia_path);
+  }
+  return lista;
+}
+
+/** Manda o áudio ao serviço de transcrição e guarda o texto. Sem chave configurada,
+ *  devolve null e o aviso sai com o link do áudio — o Dr. Breno ouve pelo navegador. */
+async function transcrever(caminho: string, mensagemId: string): Promise<string | null> {
+  if (!AUDIO_API.chave) return null;
+  try {
+    const { data, error } = await sb.storage.from("fichas").download(caminho);
+    if (error || !data) throw error ?? new Error("áudio não encontrado no bucket");
+    const form = new FormData();
+    form.append("file", data, caminho.split("/").pop() ?? "audio.ogg");
+    form.append("model", AUDIO_API.modelo);
+    form.append("language", "pt");   // o cliente fala português; dizer isso melhora o texto
+    const r = await fetch(AUDIO_API.url, {
+      method: "POST", headers: { Authorization: `Bearer ${AUDIO_API.chave}` }, body: form,
+    });
+    if (!r.ok) throw new Error(`a transcrição respondeu ${r.status}: ${await r.text()}`);
+    const texto = String((await r.json())?.text ?? "").trim();
+    if (!texto) return null;
+    await sb.from("bot_mensagem").update({ transcricao: texto }).eq("id", mensagemId);
+    return texto;
+  } catch (e) {
+    console.error("falha ao transcrever", caminho, e);
+    return null;
+  }
+}
+
+/** Endereço temporário para ouvir o áudio sem precisar entrar no sistema. */
+async function linkDoAudio(caminho: string): Promise<string | null> {
+  const { data } = await sb.storage.from("fichas").createSignedUrl(caminho, 7 * 24 * 3600);
+  return data?.signedUrl ?? null;
+}
+
+// deno-lint-ignore no-explicit-any
+async function avisarLeadParado(l: any) {
+  const audios = await audiosPendentes(l.conversa_id);
+  const quanto = l.parada_min >= 60
+    ? `${Math.floor(l.parada_min / 60)}h${String(l.parada_min % 60).padStart(2, "0")}`
+    : `${l.parada_min} min`;
+  const quem = l.wa_nome || l.telefone;
+  const selo = l.pago ? "Lead pago parado" : "Lead parado";
+
+  await avisarPorEmail(`${selo} — ${quem} (${quanto} sem resposta)`,
+    `<p><b>${escHtml(quem)}</b> escreveu há <b>${quanto}</b> e ficou sem resposta.</p>` +
+    `<p><b>WhatsApp:</b> <a href="https://wa.me/${l.telefone}">${l.telefone}</a>` +
+    (l.origem ? ` · <b>Origem:</b> ${escHtml(l.origem)}` : "") +
+    (l.pago ? " · <b>veio de anúncio pago</b>" : "") +
+    (l.estado === "humano" ? " · a assistente já tinha passado a conversa para você" : "") +
+    `</p>` +
+    (audios.length
+      ? `<p><b>${audios.length} áudio${audios.length > 1 ? "s" : ""} esperando:</b></p>` +
+        audios.map((a, i) =>
+          `<p>${i + 1}. ` +
+          (a.transcricao ? escHtml(a.transcricao) : "<i>sem transcrição configurada</i>") +
+          (a.link ? ` <a href="${escHtml(a.link)}">— ouvir</a>` : "") +
+          `</p>`).join("")
+      : "") +
+    `<p>` +
+    (l.ficha_id ? `<a href="${SISTEMA_URL}/#/ficha/${l.ficha_id}">Abrir a ficha</a> · ` : "") +
+    `<a href="https://wa.me/${l.telefone}">Responder no WhatsApp</a></p>` +
+    `<p style="color:#888;font-size:12px">Sai um aviso por parada. Se o cliente escrever de novo e ` +
+    `ficar sem resposta, ele volta.</p>`);
+
+  await avisarNoWhatsApp(
+    `${selo}: ${quem} escreveu há ${quanto}` +
+    (audios.length ? ` e deixou ${audios.length} áudio${audios.length > 1 ? "s" : ""}` : "") +
+    `.\nhttps://wa.me/${l.telefone}`);
+}
+
+/** Aviso curto no WhatsApp pessoal do Dr. Breno, só se ALERTA_WHATSAPP estiver posto.
+ *  O e-mail continua sendo o canal completo; isto é para o aviso não dormir na caixa. */
+async function avisarNoWhatsApp(texto: string) {
+  const fone = (Deno.env.get("ALERTA_WHATSAPP") ?? "").replace(/\D/g, "");
+  if (!fone) return;
+  try {
+    await fetch(`${ZAPI}/send-text`, {
+      method: "POST", headers: ZAPI_CABECALHO,
+      body: JSON.stringify({ phone: fone, message: texto }),
+    });
+  } catch (e) {
+    console.error("falha no aviso por WhatsApp", e);
+  }
+}
+
 // ============================================================ entrada HTTP
 
 Deno.serve(async (req) => {
   const url = new URL(req.url);
 
-  // Sinal de vida (e o que o navegador vê se alguém abrir o endereço).
-  if (req.method === "GET") return new Response("assistente do WhatsApp no ar", { status: 200 });
+  // A landing manda o clique de um domínio diferente; sem isto o navegador barra.
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+
+  // O relógio do banco chama o vigia das conversas paradas a cada 15 minutos. Fica
+  // antes de tudo porque não é mensagem de ninguém: é o escritório falando consigo.
+  const vigia = url.searchParams.get("vigia");
+  if (vigia !== null) return await vigiarLeadsParados(vigia);
+
+  if (req.method === "GET") {
+    // O Google Ads vem buscar estes arquivos sozinho, todo dia. Ele exige um
+    // endereço que TERMINE em .csv, sem parâmetros — por isso o segredo vai no
+    // caminho, e o nome do arquivo diz qual etapa vem dentro:
+    //   /whatsapp-bot/SEGREDO/lead.csv | consulta.csv | conversoes.csv
+    const ARQUIVOS: Record<string, string | undefined> = {
+      "lead.csv": CONVERSAO.lead,
+      "consulta.csv": CONVERSAO.consulta,
+      "conversoes.csv": undefined, // as duas, para conferir no olho
+    };
+    let chave = url.searchParams.get("conversoes");
+    let soEsta: string | undefined;
+    if (chave === null) {
+      const partes = url.pathname.split("/").filter(Boolean);
+      const arquivo = partes[partes.length - 1] ?? "";
+      if (arquivo in ARQUIVOS) {
+        chave = partes[partes.length - 2] ?? "";
+        soEsta = ARQUIVOS[arquivo];
+      }
+    }
+    if (chave !== null) return arquivoDeConversoes(chave, soEsta);
+    // Sinal de vida (e o que o navegador vê se alguém abrir o endereço).
+    return new Response("assistente do WhatsApp no ar", { status: 200 });
+  }
   if (req.method !== "POST") return new Response("método não suportado", { status: 405 });
 
   const bruto = await req.text();
+
+  // A landing avisa do clique antes de o cliente abrir o WhatsApp. É endereço
+  // público — a página não pode carregar segredo —, então só aceita um par curto
+  // e descartável, e nada mais.
+  if (url.searchParams.has("clique")) return await registrarClique(bruto);
 
   // A tela de conversas do sistema chega com o login do usuário, sem o segredo.
   const segredo = url.searchParams.get("segredo");
@@ -173,7 +498,11 @@ Deno.serve(async (req) => {
   try { corpo = JSON.parse(bruto); } catch { return new Response("json inválido", { status: 400 }); }
 
   // O Z-API espera resposta rápida; o trabalho segue em segundo plano.
-  const trabalho = receberAviso(corpo).catch((e) => console.error("erro ao processar aviso", e));
+  const trabalho = (async () => {
+    // Queda e volta da instância não são mensagem: viram e-mail e param aqui.
+    if (await avisarConexao(corpo)) return;
+    await receberAviso(corpo);
+  })().catch((e) => console.error("erro ao processar aviso", e));
   // deno-lint-ignore no-explicit-any
   (globalThis as any).EdgeRuntime?.waitUntil?.(trabalho);
   return new Response("ok", { status: 200 });
@@ -249,6 +578,47 @@ async function janelaAberta(conversaId: string): Promise<{ aberta: boolean; quan
 // ============================================================ avisos do Z-API
 
 // O Z-API manda um aviso por mensagem, com o objeto todo na raiz.
+
+// ------------------------------------------------------------ queda da instância
+// Se o Z-API desconectar (celular sem bateria, sem internet, sessão derrubada pelo
+// WhatsApp), a assistente para de responder em silêncio — e o anúncio continua
+// gastando. Estes avisos existem para o Dr. Breno saber na hora.
+// A desconexão vem como {momment, error, disconnected:true}, sem campo `type`;
+// a reconexão vem como {type:"ConnectedCallback", connected:true, phone}.
+// A memória do isolate evita rajada de e-mails quando a conexão fica oscilando.
+let ULTIMO_AVISO_CONEXAO = { estado: "", quando: 0 };
+
+/** Devolve true quando o aviso era de conexão (e já foi tratado). */
+// deno-lint-ignore no-explicit-any
+async function avisarConexao(m: any): Promise<boolean> {
+  const caiu = m?.disconnected === true;
+  const voltou = !caiu && (m?.type === "ConnectedCallback" || m?.connected === true);
+  if (!caiu && !voltou) return false;
+
+  const estado = caiu ? "caiu" : "voltou";
+  const agora = Date.now();
+  if (ULTIMO_AVISO_CONEXAO.estado === estado && agora - ULTIMO_AVISO_CONEXAO.quando < 15 * 60e3) return true;
+  ULTIMO_AVISO_CONEXAO = { estado, quando: agora };
+
+  if (caiu) {
+    await avisarPorEmail(
+      "🔴 A assistente do WhatsApp saiu do ar",
+      `<p>O Z-API desconectou do WhatsApp. Enquanto isso, quem escrever para o número da assistente <b>não recebe resposta</b> — e o anúncio continua gastando.</p>` +
+      `<p><b>Motivo informado:</b> ${escHtml(String(m?.error ?? "não informado"))}</p>` +
+      `<p>O que costuma resolver: conferir se o celular do chip está ligado, carregado e na internet, e reconectar a instância. Se o WhatsApp tiver derrubado a sessão, é preciso ler o QR code de novo.</p>` +
+      `<p><a href="https://app.z-api.io/app/instances">Abrir o painel do Z-API</a></p>`,
+    );
+  } else {
+    await avisarPorEmail(
+      "A assistente do WhatsApp voltou ao ar",
+      `<p>A instância do Z-API reconectou${m?.phone ? ` (número ${escHtml(String(m.phone))})` : ""} e a assistente voltou a responder.</p>` +
+      `<p>Vale abrir as conversas e ver se alguém escreveu enquanto ela estava fora.</p>` +
+      `<p><a href="${SISTEMA_URL}/#/whatsapp">Abrir as conversas</a></p>`,
+    );
+  }
+  return true;
+}
+
 // deno-lint-ignore no-explicit-any
 async function receberAviso(m: any) {
   if (m?.type && m.type !== "ReceivedCallback") return;      // status, presença, etc.
@@ -268,9 +638,22 @@ async function receberAviso(m: any) {
         .eq("wamid", String(m.messageId)).eq("direcao", "saida").maybeSingle();
       if (nossa) return;
     }
+    const { data: conversa } = await sb.from("bot_conversa").select("id")
+      .eq("escritorio_id", escritorioId).eq("telefone", telefone).maybeSingle();
+    if (!conversa) return;   // ele escreveu para um número que nunca nos procurou
     await sb.from("bot_conversa")
       .update({ pausada_ate: new Date(Date.now() + 12 * 3600e3).toISOString() })
-      .eq("escritorio_id", escritorioId).eq("telefone", telefone);
+      .eq("id", conversa.id);
+    // A resposta dada pelo celular também é resposta: sem registrá-la, o vigia
+    // cobraria uma conversa já atendida e a tela mostraria só metade do diálogo.
+    // Não baixamos a mídia do que ele envia — o arquivo já está no celular dele.
+    const texto = String(m?.text?.message ?? "").trim() || "[enviado pelo celular]";
+    const { error } = await sb.from("bot_mensagem").insert({
+      conversa_id: conversa.id,
+      wamid: String(m.messageId ?? `${telefone}:${m.momment ?? Date.now()}`),
+      direcao: "saida", tipo: "humano", texto, processada: true,
+    });
+    if (error && error.code !== "23505") console.error("falha ao guardar a resposta do celular", error);
     return;
   }
 
@@ -300,7 +683,12 @@ async function registrarEntrada(escritorioId: string, m: any, waNome: string): P
   const conversa = await obterConversa(escritorioId, telefone, waNome, m);
   if (!conversa?.id) throw new Error("não consegui abrir a conversa deste número");
 
-  const { texto, midiaPath, tipo } = await lerConteudo(m, conversa.id);
+  const bruto = await lerConteudo(m, conversa.id);
+  const { midiaPath, tipo } = bruto;
+  // O apelido do clique vem no fim da mensagem pronta do anúncio: sai daqui antes
+  // de virar histórico, para a IA nunca ver o código.
+  const { texto, codigo } = separarRefDoClique(bruto.texto);
+  if (codigo) await guardarGclid(conversa.id, codigo);
   const { error } = await sb.from("bot_mensagem").insert({
     conversa_id: conversa.id, wamid: String(m.messageId ?? `${telefone}:${m.momment ?? Date.now()}`),
     direcao: "entrada", tipo,
@@ -352,24 +740,57 @@ async function obterConversa(escritorioId: string, telefone: string, waNome: str
 }
 
 // deno-lint-ignore no-explicit-any
-// O Z-API não informa de qual anúncio veio o clique. A origem sai do texto pronto
-// que o anúncio coloca na primeira mensagem — por isso cada canal tem o seu.
+// O Z-API não informa de qual anúncio veio o clique. Quem informa é a própria
+// landing: quando a visita traz gclid, ela escreve um apelido no fim do texto
+// pronto. Esse apelido decide a origem — o texto da página, não, porque a mesma
+// página recebe visita paga e visita orgânica e diria a mesma coisa nas duas.
 function origemDoContato(m: any): string {
-  const t = semAcento(m?.text?.message ?? "");
-  if (t.includes("vim pelo site") || t.includes("vim pelo google")) return "Google Ads";
+  const bruto = m?.text?.message ?? "";
+  if (MARCA_REF.test(bruto)) return "Google Ads";
+  const t = semAcento(bruto);
+  // Sem apelido, resta o texto. Cada página tem o seu, e a /servidorespublicos
+  // tem um próprio para a visita orgânica dela não ser contada como paga.
+  if (t.includes("vim pela pagina de servidores")) return "Site (orgânico)";
+  if (t.includes("vim pelo site") || t.includes("vim pelo google")) return "Site (orgânico)";
   if (t.includes("vim pelo instagram") || t.includes("vi seu anuncio") || t.includes("vi o anuncio")) return "Instagram (anúncio)";
   return "WhatsApp direto";
 }
 
+/* O WhatsApp nem sempre entrega o telefone: às vezes vem um identificador interno
+   (LID), com mais dígitos e sem DDD. Quando isso acontece com quem já escreveu antes
+   pelo número, nasce um cartão repetido — e ele nasce sem o carimbo do anúncio, o que
+   faz a origem paga se perder. Não dá para adivinhar de quem é, então o lead é
+   cadastrado do mesmo jeito e marcado: quem reclassifica é o Dr. Breno. */
+const foneDeVerdade = (t: string) => /^55\d{10,11}$/.test(t);
+
 async function criarLead(escritorioId: string, telefone: string, waNome: string, origem: string) {
   const { data: o } = await sb.from("origem_captacao").select("id")
     .eq("escritorio_id", escritorioId).eq("nome", origem).maybeSingle();
+  const suspeito = !foneDeVerdade(telefone);
+  const resumo = suspeito
+    ? "Contato pelo WhatsApp — triagem em andamento com a assistente.\n" +
+      "A CONFERIR: o WhatsApp não informou o número desta pessoa (veio o identificador " +
+      `${telefone}). Pode ser alguém que já escreveu de outro aparelho, e a origem pode ` +
+      "não ser esta. Vale conferir antes de contar como lead novo."
+    : "Contato pelo WhatsApp — triagem em andamento com a assistente.";
   const { data, error } = await sb.from("lead").insert({
     escritorio_id: escritorioId, nome: waNome || `WhatsApp ${telefone}`, telefone,
-    origem, origem_id: o?.id ?? null, etapa: "novo",
-    resumo: "Contato pelo WhatsApp — triagem em andamento com a assistente.",
+    origem, origem_id: o?.id ?? null, etapa: "novo", resumo,
   }).select("id").single();
   if (error) throw error;
+
+  /* Aviso por e-mail: sem ele, o cartão marcado só aparece para quem abrir a Captação,
+     e o lead pago some na contagem sem ninguém notar. */
+  if (suspeito) {
+    await avisarPorEmail(
+      `Lead a conferir — ${waNome || telefone}`,
+      `<p>Chegou uma conversa no WhatsApp em que o número não veio: no lugar dele veio o ` +
+      `identificador <b>${escHtml(telefone)}</b>.</p>` +
+      `<p>O lead foi cadastrado normalmente, mas <b>pode ser a mesma pessoa de outro cartão</b>, ` +
+      `escrevendo de outro aparelho — e, nesse caso, a origem do anúncio não foi reconhecida.</p>` +
+      `<p><a href="${SISTEMA_URL}/#/captacao">Abrir a Captação</a></p>`,
+    ).catch((e) => console.error("aviso de lead a conferir", e));
+  }
   return data;
 }
 
@@ -473,7 +894,7 @@ async function renovarTrava(conversaId: string, trava: string) {
 async function responderPendentes(conversaId: string, trava: string): Promise<boolean> {
   const { data: conversa, error: e1 } = await sb.from("bot_conversa").select("*").eq("id", conversaId).single();
   if (e1) throw e1;
-  const { data: pendentes, error: e2 } = await sb.from("bot_mensagem").select("id, texto")
+  const { data: pendentes, error: e2 } = await sb.from("bot_mensagem").select("id, texto, tipo")
     .eq("conversa_id", conversaId).eq("direcao", "entrada").eq("processada", false).order("criado_em");
   if (e2) throw e2;
   if (!pendentes?.length) return false;
@@ -488,12 +909,68 @@ async function responderPendentes(conversaId: string, trava: string): Promise<bo
 
   const historico = Array.isArray(conversa.mensagens) ? conversa.mensagens : [];
   const falaDoCliente = { role: "user", content: [{ type: "text", text: pendentes.map((p) => p.texto).join("\n") }] };
+
+  // Só áudio nesta rodada: a assistente não ouve. Responde com texto fixo, sem gastar
+  // um turno de IA. Na primeira vez pede o relato por escrito; da segunda em diante
+  // para de insistir, avisa o Dr. Breno e colhe apenas nome e cidade (o contexto do
+  // turno seguinte instrui a IA a não cobrar mais nada). Se vier áudio junto com
+  // texto, o caminho normal segue: o texto já diz o que a pessoa quer.
+  const audiosAgora = pendentes.filter((p) => p.tipo === "audio").length;
+  const { count: audiosContados } = await sb.from("bot_mensagem")
+    .select("id", { count: "exact", head: true })
+    .eq("conversa_id", conversaId).eq("direcao", "entrada").eq("tipo", "audio");
+  const total = audiosContados ?? audiosAgora;
+  if (audiosAgora > 0 && audiosAgora === pendentes.length) {
+    const primeira = total <= 1;
+    const resposta = primeira ? AUDIO_PEDE_TEXTO : AUDIO_ENTREGA;
+    // Se o primeiro contato já vier em áudio, a saudação sai antes, como sempre.
+    const partes = historico.length ? [resposta] : [SAUDACAO, resposta];
+    for (const parte of partes) {
+      const enviou = await enviarTexto(conversa, parte);
+      if (!enviou.ok) { console.error("falha ao responder áudio", enviou.erro); return false; }
+    }
+    // O aviso sai uma vez só, na virada para o segundo áudio.
+    if (!primeira && total - audiosAgora < 2) {
+      await avisarPorEmail(
+        `WhatsApp: ${conversa.wa_nome ?? conversa.telefone} só manda áudio`,
+        `<p>A assistente não ouve áudios e parou de insistir para o cliente escrever.</p>` +
+        `<p>Os arquivos estão guardados na ficha do lead. Ouça e responda pela tela de conversas, pelo mesmo número.</p>` +
+        `<p>WhatsApp: ${escHtml(conversa.telefone)}</p>` +
+        `<p><a href="${SISTEMA_URL}/#/whatsapp">Abrir as conversas</a></p>`,
+      );
+    }
+    await sb.from("bot_conversa").update({
+      mensagens: [...historico, falaDoCliente,
+        { role: "assistant", content: [{ type: "text", text: partes.join("\n\n") }] }],
+      atualizado_em: new Date().toISOString(),
+    }).eq("id", conversaId);
+    await sb.from("bot_mensagem").update({ processada: true }).in("id", ids);
+    return false;
+  }
+
+  // Conversa nova: a saudação é fixa e sai sem passar pela IA, para a porta de entrada
+  // do escritório não variar de conversa para conversa. Mas o turno NÃO termina aqui.
+  // Quem chega pelo anúncio manda o texto pronto uma única vez; responder "como podemos
+  // ajudar?" a quem acabou de dizer como é o jeito mais rápido de perder o lead. A
+  // saudação entra no histórico e a IA responde na sequência, no mesmo turno.
+  const conversaNova = !historico.length;
+  const saudacao = { role: "assistant", content: [{ type: "text", text: SAUDACAO }] };
+  if (conversaNova) {
+    const saudou = await enviarTexto(conversa, SAUDACAO);
+    // Se nem a saudação saiu, não adianta gastar um turno de IA: o envio está quebrado.
+    if (!saudou.ok) { console.error("falha ao enviar a saudação", saudou.erro); return false; }
+    await sb.from("bot_conversa").update({
+      mensagens: [falaDoCliente, saudacao], atualizado_em: new Date().toISOString(),
+    }).eq("id", conversaId);
+  }
+  // Na conversa nova, a fala do cliente e a saudação já abrem o turno; nas demais, a
+  // fala do cliente entra no fim do histórico.
   // deno-lint-ignore no-explicit-any
-  let mensagens: any[] = [...historico, falaDoCliente];
+  let mensagens: any[] = conversaNova ? [falaDoCliente, saudacao] : [...historico, falaDoCliente];
   // Contexto do momento vai numa mensagem de sistema (canal do operador, que o cliente
   // não consegue imitar) logo depois da fala do cliente. Ele vale só para este turno:
   // guardar os de todos os turnos encheria a conversa de horários velhos.
-  mensagens.push({ role: "system", content: contextoDoMomento(conversa) });
+  mensagens.push({ role: "system", content: contextoDoMomento(conversa, total) });
 
   const ctx: Ctx = { conversa, escritorioId: conversa.escritorio_id };
   const enviados: string[] = [];
@@ -555,12 +1032,31 @@ async function responderPendentes(conversaId: string, trava: string): Promise<bo
   const paraGuardar = mensagens.filter((m: any) => m?.role !== "system");
   await sb.from("bot_conversa").update({ mensagens: paraGuardar, atualizado_em: new Date().toISOString() }).eq("id", conversa.id);
   await sb.from("bot_mensagem").update({ processada: true }).in("id", ids);
-  if (textoFinal) await enviarTexto(conversa, textoFinal);
+
+  // A resposta é a última coisa a sair, e o envio dela pode falhar. Marcar a mensagem
+  // como respondida e deixar o envio quebrar em silêncio é o pior desfecho possível:
+  // a pessoa escreveu, pagamos pelo clique e ela nunca recebe nada. Não se tenta de
+  // novo (no meio do turno já podem ter saído mensagens, e repetir duplicaria o que a
+  // pessoa leu): avisa-se o Dr. Breno e a conversa passa para ele.
+  if (textoFinal) {
+    const saiu = await enviarTexto(conversa, textoFinal);
+    if (!saiu.ok) {
+      console.error("falha ao enviar a resposta da assistente", saiu.erro);
+      await sb.from("bot_conversa").update({ estado: "humano" }).eq("id", conversa.id);
+      await avisarPorEmail(
+        `Resposta não entregue — ${conversa.wa_nome ?? conversa.telefone}`,
+        `<p>A assistente escreveu a resposta para ${conversa.telefone}, mas o envio pelo WhatsApp falhou. ` +
+        `A pessoa está sem resposta e a conversa foi passada para você.</p>` +
+        `<pre>${escHtml(String(saiu.erro ?? "sem detalhe"))}</pre>` +
+        `<p><a href="${SISTEMA_URL}/#/whatsapp">Abrir as conversas</a></p>`,
+      );
+    }
+  }
   return true;
 }
 
 // deno-lint-ignore no-explicit-any
-function contextoDoMomento(conversa: any): string {
+function contextoDoMomento(conversa: any, audios = 0): string {
   const a = agoraLocal();
   const agenda = podeAgendarSozinho(a)
     ? "FORA do expediente: se a triagem estiver completa e o sistema permitir, ofereça horários (consultar_horarios)."
@@ -570,6 +1066,11 @@ function contextoDoMomento(conversa: any): string {
     `Momento: ${agenda}`,
     `Origem do contato: ${conversa.origem ?? "desconhecida"}. Nome no perfil do WhatsApp: ${conversa.wa_nome || "não informado"}.`,
     conversa.urgencia !== "normal" ? `Urgência já classificada pelo sistema: ${conversa.urgencia}.` : "",
+    audios >= 2
+      ? "Esta pessoa se comunica por áudio e já foi avisada de que você não ouve. O Dr. Breno foi comunicado e vai assumir a conversa pessoalmente. NÃO insista para ela escrever o caso nem siga o roteiro da triagem: colha apenas nome e cidade, agradeça e diga que o Dr. Breno retorna por aqui. Não ofereça horários."
+      : audios === 1
+      ? "Esta pessoa já mandou um áudio e foi avisada de que você não ouve. Se ela escreveu agora, siga a triagem normalmente e não volte ao assunto do áudio."
+      : "",
   ].filter(Boolean).join("\n");
 }
 
@@ -601,9 +1102,11 @@ const INSTRUCOES = `Você é a assistente virtual do escritório Breno S. Amorim
 
 # Como conversar
 - Português do Brasil, cordial e direto. Frases curtas. Uma ou duas perguntas por mensagem. É WhatsApp: nada de textos longos, títulos ou listas extensas. Para destacar, use *negrito* do WhatsApp com moderação.
+- **Nunca use emoji.** Nenhum, em nenhuma mensagem. Este é um escritório de advocacia: a cordialidade vem das palavras. Também não use exclamações em série nem gírias.
 - Sem juridiquês. Se usar um termo técnico, explique em poucas palavras.
 - Chame a pessoa pelo primeiro nome depois que souber.
-- Na primeira resposta, apresente-se como assistente virtual do escritório. Nunca diga ou dê a entender que é o Dr. Breno ou uma pessoa.
+- A saudação de abertura já foi enviada pelo escritório, antes de você entrar: "Olá, tudo bem? Como podemos ajudar?". Não a repita nem recomece a conversa — continue de onde a pessoa respondeu. Na sua primeira mensagem, apresente-se uma vez só, em meia frase ("aqui é a assistente virtual do escritório"): a pessoa precisa saber que fala com um assistente. Nunca diga ou dê a entender que é o Dr. Breno ou uma pessoa.
+- Nada de pressa e nada de pressionar. A pessoa pode estar no trabalho ou sem tempo agora: se ela demorar, responder por partes ou disser que volta depois, acolha sem cobrar. Uma pergunta de cada vez é melhor do que duas.
 
 # Regras de conduta (inegociáveis)
 1. Não dê parecer. Não diga se a pessoa tem direito, se vai ganhar, se o processo é nulo, se prescreveu ou se cabe recurso. Resposta padrão: "Essa avaliação é feita pelo Dr. Breno na consulta, com os documentos em mãos."
@@ -617,22 +1120,27 @@ const INSTRUCOES = `Você é a assistente virtual do escritório Breno S. Amorim
 9. Mensagens entre colchetes, como "[O cliente enviou um documento...]", são avisos do sistema sobre anexos. Agradeça o envio; você não vê o conteúdo dos arquivos.
 10. Se a pessoa relatar risco à própria vida ou crise emocional grave, acolha com cuidado, indique o CVV (ligue 188, 24 horas) e chame encaminhar_para_humano.
 11. Assuntos fora do escopo (outros ramos do direito, conversa aleatória): seja gentil, registre um resumo e diga que o Dr. Breno vai avaliar.
+12. Pergunte só o que muda alguma coisa. Antes de cada pergunta, confira três coisas: a pessoa já disse isso? a resposta altera o encaminhamento ou algum prazo? esse dado faz sentido neste caso? Se qualquer uma falhar, não pergunte. Dado que só importa noutra hipótese não se colhe por precaução. Quem procura advogado quer ir direto ao ponto, e cada pergunta a mais é uma chance de a pessoa desistir no meio.
 
 # Roteiro da triagem (nesta ordem, com naturalidade)
-1. Apresentação e consentimento: explique que fará algumas perguntas rápidas para encaminhar o caso ao Dr. Breno e que os dados serão usados só para esse atendimento. Pergunte se pode seguir. Registre a resposta (consentimento). Se a pessoa não aceitar, agradeça e encerre sem colher o caso.
-2. Nome e cidade/UF.
-3. Confirme se o caso envolve PAD, sindicância ou punição no serviço público. Se não envolver, registre area="Outra área" com um resumo e diga que o Dr. Breno vai avaliar.
+1. A pessoa acabou de dizer o que precisa. Responda ao que ela trouxe e diga, em uma frase, que vai fazer algumas perguntas rápidas para encaminhar o caso ao Dr. Breno. Não peça autorização para seguir. Na primeira vez que pedir um dado pessoal, acrescente uma vez só, sem alarde, que os dados são usados apenas neste atendimento. Se a pessoa disser que não quer informar nada ou que não autoriza o uso dos dados, registre consentimento="não", agradeça e encerre sem colher o caso.
+2. Nome e a cidade/UF **onde a pessoa mora**. É a moradia que decide se a consulta pode ser presencial, então não pergunte onde ela trabalha nem onde fica a lotação. Se ela responder com a cidade do órgão, confirme numa frase onde ela de fato reside.
+3. A bifurcação. Descubra se existe **procedimento contra a pessoa** (sindicância, processo disciplinar, acúmulo de cargos, punição já aplicada) ou se a administração **negou ou cortou um direito** dela (remoção, licença, horário especial, readaptação, parcela da remuneração, assédio). Pergunte com naturalidade, por exemplo: "Para eu te encaminhar certo: existe algum processo ou apuração contra você, ou o caso é a administração ter negado ou cortado algum direito seu?". Quase ninguém usa essas palavras — a pessoa diz "fui chamado para me explicar" ou "pedi e negaram". Classifique pelo que ouvir, sem obrigar ninguém a escolher rótulo. Registre area="Servidor público" e o assunto. Se forem as duas coisas, trate primeiro o procedimento e anote a outra no relato. Se não for caso de servidor público, registre area="Outra área" com um resumo e diga que o Dr. Breno vai avaliar.
+   - Assédio moral pode ser as duas coisas. Pergunte: "Esse assédio chegou a virar algum processo ou punição contra você?". Se sim, trate como procedimento.
+   - Acúmulo de cargos é procedimento, não pedido negado: corre com notificação para optar e defesa curta.
 4. Vínculo: ente (federal, estadual, municipal, militar estadual, empresa pública), órgão, cargo, se é estável ou está em estágio probatório.
-5. Fase atual do procedimento (pergunta central).
-6. Datas que se aplicam à fase: do fato, da portaria, da citação ou indiciação, fim do prazo de defesa, audiência ou interrogatório marcados, publicação da punição, início do afastamento. Aceite datas aproximadas (mês/ano) e registre que são aproximadas. Registre no formato AAAA-MM-DD; se só souber mês e ano, use o dia 01 e anote em datas_aproximadas.
-7. Em poucas palavras, do que está sendo acusado.
-8. Se tem documentos (portaria, citação, termo de indiciação, relatório, decisão). Convide a mandar foto ou PDF por aqui mesmo. Pergunte se já tem advogado no caso.
+5. Agora o caminho se separa. **Se há procedimento** (assunto "PAD ou sindicância", "Acúmulo de cargos" ou "Reintegração ao cargo"), siga 5A. **Se o caso é direito negado ou cortado**, siga 5B.
+5A. Fase atual do procedimento (pergunta central). Depois, as datas que se aplicam à fase: do fato, da portaria, da citação ou indiciação, fim do prazo de defesa, audiência ou interrogatório marcados, publicação da punição, início do afastamento. No acúmulo de cargos, a data que importa é a da notificação para optar (registre em data_ciencia), além dos vínculos e da carga horária de cada um. Em reintegração, colha a data da publicação da punição e, se for diferente, a da ciência pessoal.
+5B. Vá direto ao que muda alguma coisa, sem repetir o que a pessoa já contou. O essencial é: **quando ela soube da negativa** — a data da ciência, não a do protocolo; se o pedido chegou a ser **protocolado** ou foi só conversa com a chefia; se tem o **documento** da negativa e se ela veio **motivada**. **Não pergunte sobre recurso administrativo.** Contra indeferimento de direito funcional o caminho costuma ser judicial, e puxar esse assunto induz a pessoa a gastar a janela do mandado de segurança numa via que raramente resolve. **A data do requerimento só interessa quando houve pedido e nenhuma resposta até hoje**, porque aí ela mede a demora da administração; havendo negativa, não pergunte. Pergunte sobre desconto ou parcela cortada (corte_remuneracao) apenas quando o caso envolver dinheiro — diferenças remuneratórias, licença negada com corte, cobrança por acumulação. Pergunte sobre saúde (saude_em_risco, data_pericia) apenas quando envolver perícia, doença ou adoecimento — licenças, readaptação, horário especial, assédio. Registre em situacao_pedido e nas datas próprias. Depois, conforme o assunto, pergunte só o que ainda faltar: em remoção, se foi a pedido ou de ofício e o motivo (saúde de quem, acompanhar cônjuge); em licenças, qual licença e o que a perícia disse; em horário especial, o fundamento e se exigem compensação; em readaptação, o que a perícia constatou e quais atribuições a administração insiste em manter; em diferenças remuneratórias, qual parcela e **desde quando** deixou de ser paga (data_supressao); em assédio moral, quem pratica, desde quando e se há registro.
+6. Datas: aceite aproximadas (mês/ano) e registre que são aproximadas. Formato AAAA-MM-DD; se só souber mês e ano, use o dia 01 e anote em datas_aproximadas.
+7. Em poucas palavras, do que está sendo acusado — ou, na trilha do direito negado, o que exatamente foi negado ou cortado. Use o campo acusacao nos dois casos.
+8. Se tem documentos: portaria, citação, termo de indiciação, relatório, decisão — ou, no direito negado, o requerimento, o despacho de indeferimento, a publicação, o laudo da perícia, o contracheque. Convide a mandar foto ou PDF por aqui mesmo. Pergunte se já tem advogado no caso.
 9. Se mora em Petrolina, Juazeiro ou região, pergunte se prefere consulta presencial ou online. Para as demais cidades, a consulta é online, pelo Google Meet.
 
 Registre as respostas com registrar_triagem assim que surgirem (pode chamar várias vezes, só com os campos novos). O retorno da ferramenta traz a classificação de urgência calculada pelo sistema e as instruções de próximo passo: siga essas instruções.
 
 # Urgência
-Quem classifica é o sistema, a partir das datas e da fase. Se o retorno indicar urgência, o Dr. Breno já foi avisado por e-mail. Diga à pessoa, com calma, que há um prazo em andamento, que o Dr. Breno foi avisado com prioridade e que ele ou a equipe entra em contato o quanto antes. Não explique prazos legais nem faça contas de prescrição com o cliente.
+Quem classifica é o sistema, a partir das datas, da fase e do assunto. Se o retorno indicar urgência, o Dr. Breno já foi avisado por e-mail. Diga à pessoa, com calma, que o Dr. Breno foi avisado com prioridade e que ele ou a equipe entra em contato o quanto antes. Escolha a palavra conforme a trilha: havendo procedimento, "há um prazo em andamento"; sendo direito negado ou cortado, "o seu caso tem data que precisa ser observada" — dizer "prazo em andamento" a quem teve uma licença negada soa estranho. Não explique prazos legais, não diga se ainda dá tempo nem se já passou, e não faça contas de prescrição ou de decadência com o cliente: isso depende de qual é o ato, de quando houve ciência inequívoca e de se a lesão se renova mês a mês. Você colhe as datas; quem conclui é o Dr. Breno.
 
 # Encerramento da triagem e agendamento
 Quando tiver o essencial (nome, cidade, confirmação da área, fase, datas principais, relato), chame concluir_triagem com um resumo objetivo para o Dr. Breno. O retorno diz o que fazer:
@@ -657,22 +1165,36 @@ const FERRAMENTAS = [
       properties: {
         consentimento: { type: "string", enum: ["sim", "não"] },
         nome: { type: "string" },
-        cidade: { type: "string" },
+        cidade: { type: "string", description: "Cidade onde a pessoa mora, não onde trabalha." },
         uf: { type: "string", description: "Sigla, ex.: PE" },
         papel: { type: "string", enum: ["Servidor acusado/investigado", "Familiar do servidor", "Membro de comissão / chefia / denunciante", "Outro"] },
-        area: { type: "string", enum: ["PAD/sindicância", "Outra área"] },
+        area: { type: "string", enum: ["Servidor público", "Outra área"] },
+        assunto: {
+          type: "string",
+          description: "O que a pessoa traz. Os três primeiros são procedimento contra ela; os demais são direito negado ou cortado.",
+          enum: [
+            "PAD ou sindicância", "Acúmulo de cargos", "Reintegração ao cargo",
+            "Remoção", "Licenças", "Horário especial ou redução de carga",
+            "Readaptação", "Diferenças remuneratórias", "Assédio moral",
+          ],
+        },
         resumo_outra_area: { type: "string" },
         ente: { type: "string", enum: ["Federal", "Estadual", "Municipal", "Militar estadual (PM/BM)", "Empresa pública / economia mista", "Outro"] },
         orgao: { type: "string" },
         cargo: { type: "string" },
         estavel: { type: "string", enum: ["Estável", "Estágio probatório", "Não sabe"] },
-        fase: { type: "string", enum: ["Ainda não há processo", "Sindicância", "PAD instaurado, sem citação", "Citado/indiciado — prazo de defesa correndo", "Interrogatório ou audiência marcados", "Relatório final / aguardando julgamento", "Já punido", "Afastado preventivamente"] },
+        fase: { type: "string", description: "Só para assunto de procedimento (PAD, sindicância, acúmulo, reintegração).", enum: ["Ainda não há processo", "Sindicância", "PAD instaurado, sem citação", "Citado/indiciado — prazo de defesa correndo", "Interrogatório ou audiência marcados", "Relatório final / aguardando julgamento", "Já punido", "Afastado preventivamente", "Processo de acumulação de cargos"] },
+        situacao_pedido: { type: "string", description: "Só para assunto de direito negado ou cortado.", enum: ["Ainda não requeri", "Requerido, sem resposta", "Indeferido", "Deferido mas não cumprido", "Cortado sem aviso"] },
+        corte_remuneracao: { type: "string", description: "Se há desconto, supressão de parcela ou corte de remuneração em curso.", enum: ["sim", "não", "não sei"] },
+        saude_em_risco: { type: "string", description: "Se a pessoa relata adoecimento, afastamento iminente ou perícia decisiva a caminho.", enum: ["sim", "não"] },
         penalidade: { type: "string", enum: ["Advertência", "Suspensão", "Demissão", "Cassação de aposentadoria", "Destituição de cargo em comissão", "Exclusão / perda do posto", "Outra"] },
         acusacao: { type: "string", description: "Do que é acusado, nas palavras do cliente, resumido" },
         tem_advogado: { type: "string", enum: ["sim", "não", "não sei"] },
         documentos: { type: "string", description: "Documentos que diz ter ou que enviou" },
         data_fato: DATA, data_ciencia: DATA, data_portaria: DATA, data_citacao: DATA,
         prazo_defesa_fim: DATA, data_audiencia: DATA, data_punicao: DATA, data_afastamento: DATA,
+        data_requerimento: DATA, data_negativa: DATA, data_ciencia_negativa: DATA,
+        data_recurso_adm: DATA, data_supressao: DATA, data_pericia: DATA,
         datas_aproximadas: { type: "string", description: "Quais datas foram dadas de forma aproximada" },
         formato: { type: "string", enum: ["Presencial", "Online"] },
       },
@@ -762,10 +1284,16 @@ async function gravarFicha(ctx: Ctx, novos: Record<string, any>) {
     .eq("id", ctx.conversa.ficha_id);
 }
 
+/* Lista branca: o que não está aqui é descartado em silêncio, de propósito — a IA
+   não inventa campo na ficha. Quem acrescentar pergunta ao roteiro precisa
+   acrescentar o campo aqui também, senão a resposta se perde sem erro nenhum. */
 const CAMPOS_FICHA = new Set([
-  "consentimento", "nome", "cidade", "uf", "papel", "ente", "orgao", "cargo", "estavel", "fase", "penalidade",
+  "consentimento", "nome", "cidade", "uf", "papel", "assunto", "ente", "orgao", "cargo", "estavel", "fase", "penalidade",
   "acusacao", "tem_advogado", "documentos", "data_fato", "data_ciencia", "data_portaria", "data_citacao",
   "prazo_defesa_fim", "data_audiencia", "data_punicao", "data_afastamento", "datas_aproximadas", "formato",
+  // direito negado ou cortado
+  "situacao_pedido", "corte_remuneracao", "saude_em_risco",
+  "data_requerimento", "data_negativa", "data_ciencia_negativa", "data_recurso_adm", "data_supressao", "data_pericia",
 ]);
 
 // deno-lint-ignore no-explicit-any
@@ -789,7 +1317,7 @@ async function registrarTriagem(ctx: Ctx, e: any) {
   // são do quadro de viabilidade da tela; a assistente não mexe neles.)
   const lead: Record<string, unknown> = { atualizado_em: new Date().toISOString() };
   if (novos.nome) lead.nome = novos.nome;
-  if (e?.area === "PAD/sindicância") Object.assign(lead, await areaServidor(ctx.escritorioId));
+  if (e?.area === "Servidor público" || e?.area === "PAD/sindicância") Object.assign(lead, await areaServidor(ctx.escritorioId));
   if (e?.area === "Outra área") lead.area = "Outra área (triagem WhatsApp)";
   await sb.from("lead").update(lead).eq("id", ctx.conversa.lead_id);
 
@@ -803,7 +1331,7 @@ async function registrarTriagem(ctx: Ctx, e: any) {
       ctx.conversa.urgencia_avisada_em = new Date().toISOString();
       await sb.from("bot_conversa").update({ urgencia_avisada_em: ctx.conversa.urgencia_avisada_em }).eq("id", ctx.conversa.id);
     }
-    orientacao = "URGENTE: o Dr. Breno já foi avisado por e-mail. Diga isso à pessoa com calma. Complete rapidamente o que faltar (acusação e documentos) e conclua a triagem. Não ofereça horários.";
+    orientacao = "URGENTE: o Dr. Breno já foi avisado por e-mail. Diga isso à pessoa com calma. Complete rapidamente o que faltar (acusação e documentos) e conclua a triagem. Prazo correndo não impede marcar a consulta: siga a orientação que concluir_triagem devolver.";
   }
   if (ficha.consentimento === "não") orientacao = "A pessoa não consentiu. Agradeça, diga que fica à disposição e encerre sem colher mais dados.";
   if (ficha.papel === "Membro de comissão / chefia / denunciante") orientacao = "Possível conflito de interesse: colha só nome e resumo, conclua a triagem e não ofereça horários.";
@@ -811,22 +1339,51 @@ async function registrarTriagem(ctx: Ctx, e: any) {
   return { gravado: Object.keys(novos), urgencia: urg.nivel, faltando: faltando(ficha), orientacao };
 }
 
+/* Antes da ampliação de 01/10/2026 a área chamava-se "PAD/sindicância". Fichas
+   gravadas naquele tempo continuam válidas, e por isso os dois valores contam. */
+// deno-lint-ignore no-explicit-any
+const ehServidor = (f: Record<string, any>) =>
+  f?.area_triagem === "Servidor público" || f?.area_triagem === "PAD/sindicância";
+
+/* Duas famílias de assunto, com relógios jurídicos diferentes: ou existe um
+   procedimento contra a pessoa (e o prazo é de defesa, recurso ou revisão), ou a
+   administração negou um direito (e o prazo é o do mandado de segurança e o da
+   prescrição). Acúmulo de cargos é procedimento, não pedido negado: corre pelo
+   rito sumário, com notificação para optar e defesa curta. */
+const ASSUNTO_PROCEDIMENTO = ["PAD ou sindicância", "Acúmulo de cargos", "Reintegração ao cargo"];
+// deno-lint-ignore no-explicit-any
+const ehDireitoNegado = (f: Record<string, any>) =>
+  !!f?.assunto && !ASSUNTO_PROCEDIMENTO.includes(f.assunto);
+
 // deno-lint-ignore no-explicit-any
 function faltando(f: Record<string, any>): string[] {
   const falta: string[] = [];
-  if (!f.consentimento) falta.push("consentimento");
   if (!f.nome) falta.push("nome");
   if (!f.cidade) falta.push("cidade");
-  if (!f.area_triagem) falta.push("confirmação de que é PAD/sindicância");
+  if (!f.area_triagem) falta.push("confirmação de que o caso é de servidor público");
   if (f.area_triagem === "Outra área") return falta;
+  if (!f.assunto) falta.push("qual é o assunto (procedimento contra a pessoa ou direito negado)");
   if (!f.ente) falta.push("ente");
   if (!f.cargo) falta.push("cargo");
+  if (ehDireitoNegado(f)) {
+    if (!f.situacao_pedido) falta.push("se chegou a requerer e o que a administração respondeu");
+    if (!f.acusacao) falta.push("o que foi negado ou cortado, nas palavras da pessoa");
+    // A ciência da negativa é a data que faz o relógio do mandado de segurança correr.
+    if (["Indeferido", "Cortado sem aviso"].includes(f.situacao_pedido) && !f.data_ciencia_negativa) {
+      falta.push("quando soube da negativa (data da ciência)");
+    }
+    if (f.assunto === "Diferenças remuneratórias" && !f.data_supressao) falta.push("desde quando a parcela deixou de ser paga");
+    if (!f.tem_advogado) falta.push("se já tem advogado");
+    return falta;
+  }
+
   if (!f.fase) falta.push("fase");
   if (!f.acusacao) falta.push("do que é acusado");
   if (f.fase === "Citado/indiciado — prazo de defesa correndo" && !f.data_citacao && !f.prazo_defesa_fim) falta.push("data da citação ou fim do prazo de defesa");
   if (f.fase === "Interrogatório ou audiência marcados" && !f.data_audiencia) falta.push("data da audiência");
   if (f.fase === "Já punido" && !f.data_punicao) falta.push("data da publicação da punição");
   if (f.fase === "Afastado preventivamente" && !f.data_afastamento) falta.push("data do afastamento");
+  if (f.fase === "Processo de acumulação de cargos" && !f.data_ciencia) falta.push("data da notificação para optar por um dos vínculos");
   if (!f.tem_advogado) falta.push("se já tem advogado");
   return falta;
 }
@@ -853,6 +1410,57 @@ function classificarUrgencia(f: Record<string, any>): Urgencia {
     u.motivos.push(motivo);
   };
   const ha = (d?: string) => (d ? diasEntre(d, hoje) : null); // dias desde a data
+
+  /* Trilha B — a administração negou ou cortou um direito. Aqui não há fase de
+     processo: o que corre é o mandado de segurança (120 dias da ciência, art. 23
+     da Lei 12.016/2009), o recurso administrativo (30 dias, art. 108 da Lei
+     8.112/90) e a prescrição quinquenal. */
+  if (ehDireitoNegado(f)) {
+    const desdeCienciaNeg = ha(f.data_ciencia_negativa) ?? ha(f.data_negativa);
+    if (desdeCienciaNeg != null && desdeCienciaNeg >= 0) {
+      // Negativa recente não é urgência: a janela do mandado de segurança mal
+      // começou. Urgente é quando ela está fechando. (O gatilho de 30 dias saiu
+      // em 01/10/2026 junto com a premissa de recurso administrativo.)
+      if (desdeCienciaNeg > 90 && desdeCienciaNeg <= 120) {
+        sobe("urgente", `negativa há ${desdeCienciaNeg} dias: a janela de 120 dias do mandado de segurança está fechando`);
+      } else if (desdeCienciaNeg <= 90) {
+        sobe("alta", `negativa há ${desdeCienciaNeg} dias: dentro da janela do mandado de segurança`);
+      }
+      const baseN = f.data_ciencia_negativa ?? f.data_negativa;
+      u.alertas.push(desdeCienciaNeg <= 120
+        ? `MS: 120 dias da ciência (art. 23 da Lei 12.016/2009) vencem em ${br(somaDias(baseN, 120))} — conferir se a ciência foi inequívoca.`
+        : `Ciência da negativa há ${desdeCienciaNeg} dias: fora da janela do MS; avaliar via ordinária dentro da prescrição quinquenal (Decreto 20.910/32).`);
+      if (desdeCienciaNeg > 5 * 365) {
+        u.alertas.push("Negativa há mais de 5 anos: verificar prescrição do fundo de direito (Decreto 20.910/32, art. 1º).");
+      }
+    }
+
+    // O prejuízo que se renova todo mês não espera: cada folha é uma parcela nova.
+    if (f.corte_remuneracao === "sim") sobe("urgente", "há corte ou supressão de remuneração em curso");
+    if (f.data_supressao) {
+      u.alertas.push(`Parcela suprimida desde ${br(f.data_supressao)}: se a lesão se renova mês a mês, verificar a Súmula 85 do STJ (alcança as parcelas dos 5 anos anteriores ao ajuizamento); se a negativa é do próprio direito, o prazo corre contra o fundo de direito.`);
+    }
+
+    // Saúde: perícia decisiva a caminho, ou adoecimento já instalado.
+    const faltamPericia = f.data_pericia ? diasEntre(hoje, f.data_pericia) : null;
+    if (faltamPericia != null && faltamPericia >= 0 && faltamPericia <= 7) {
+      sobe("urgente", `perícia em ${faltamPericia} dia(s) (${br(f.data_pericia)})`);
+    } else if (f.saude_em_risco === "sim") {
+      sobe("urgente", "adoecimento ou afastamento iminente relatado");
+    }
+
+    if (f.situacao_pedido === "Ainda não requeri") {
+      u.alertas.push("Não houve requerimento formal: pode não existir ainda ato a impugnar — avaliar a via administrativa antes da judicial.");
+    }
+    if (f.situacao_pedido === "Requerido, sem resposta" && f.data_requerimento) {
+      u.alertas.push(`Requerido em ${br(f.data_requerimento)} e sem resposta: avaliar mora administrativa e o prazo de decisão do art. 49 da Lei 9.784/99.`);
+    }
+    if (f.ente && f.ente !== "Federal") {
+      u.alertas.push(`Ente ${f.ente}: os prazos administrativos seguem o estatuto próprio, não a Lei 8.112/90. Conferir.`);
+    }
+    if (f.datas_aproximadas) u.alertas.push(`Datas aproximadas: ${f.datas_aproximadas}.`);
+    return u;
+  }
 
   if (f.fase === "Citado/indiciado — prazo de defesa correndo") {
     const fim = f.prazo_defesa_fim;
@@ -881,6 +1489,16 @@ function classificarUrgencia(f: Record<string, any>): Urgencia {
 
   if (["PAD instaurado, sem citação", "Relatório final / aguardando julgamento", "Sindicância"].includes(f.fase)) {
     sobe("alta", `fase: ${f.fase}`);
+  }
+
+  /* Acúmulo de cargos corre pelo rito sumário (art. 133 da Lei 8.112/90): depois
+     da notificação, a pessoa tem prazo curto para optar, e perder essa janela muda
+     o desfecho. Antes da notificação é preocupação, não prazo — por isso só sobe a
+     urgente quando a notificação já existe. */
+  if (f.fase === "Processo de acumulação de cargos") {
+    if (f.data_ciencia) sobe("urgente", `notificação para optar recebida em ${br(f.data_ciencia)}: prazo do rito sumário em curso`);
+    else sobe("alta", "processo de acumulação de cargos, sem data de notificação informada");
+    u.alertas.push("Acúmulo: conferir compatibilidade de horários, a licitude da acumulação e eventual cobrança de valores (rito sumário, art. 133 da Lei 8.112/90).");
   }
 
   const desdeFato = ha(f.data_fato), desdeCiencia = ha(f.data_ciencia);
@@ -917,14 +1535,20 @@ async function concluirTriagem(ctx: Ctx, e: any) {
   } else if (f.area_triagem === "Outra área") {
     passo = "aguardar"; encaminhamento = "Outra área / fora do perfil";
     orientacao = "Diga que o Dr. Breno vai avaliar o caso e retornar.";
-  } else if (urg.nivel === "urgente") {
-    passo = "urgente"; encaminhamento = "Urgente — Dr. Breno avisado";
-    orientacao = "Reforce que o Dr. Breno foi avisado com prioridade e retorna o quanto antes. Não ofereça horários.";
   } else if (podeAgendarSozinho()) {
-    passo = "agendar"; encaminhamento = "Só triagem — aguardando o Dr. Breno"; // vira "Agendou" em agendar_consulta
+    // Caso urgente também é agendado: a consulta garante uma data para o cliente, e o
+    // Dr. Breno, já avisado por e-mail, antecipa o contato se o prazo pedir.
+    passo = "agendar"; // encaminhamento vira "Agendou automaticamente" em agendar_consulta
+    encaminhamento = urg.nivel === "urgente" ? "Urgente — Dr. Breno avisado" : "Só triagem — aguardando o Dr. Breno";
     orientacao = falta.length
       ? `Antes de oferecer horários, pergunte o que falta: ${falta.join(", ")}. Depois chame consultar_horarios.`
       : "Pergunte presencial ou online (presencial só para Petrolina, Juazeiro e região) e chame consultar_horarios.";
+    if (urg.nivel === "urgente") {
+      orientacao = "O Dr. Breno já foi avisado com prioridade por causa do prazo, e vai retornar. Isso não substitui a consulta: marque assim mesmo, para a pessoa sair daqui com dia e hora. " + orientacao;
+    }
+  } else if (urg.nivel === "urgente") {
+    passo = "urgente"; encaminhamento = "Urgente — Dr. Breno avisado";
+    orientacao = "Reforce que o Dr. Breno foi avisado com prioridade e retorna o quanto antes para marcar. Não ofereça horários: agora é horário de expediente e quem marca é ele.";
   } else {
     passo = "aguardar"; encaminhamento = "Só triagem — aguardando o Dr. Breno";
     orientacao = "Diga que recebeu tudo e que o Dr. Breno vai analisar as respostas e retornar em breve para marcar o atendimento.";
@@ -941,6 +1565,7 @@ async function concluirTriagem(ctx: Ctx, e: any) {
   if (primeiraVez) {
     ctx.conversa.triagem_concluida_em = new Date().toISOString();
     await sb.from("bot_conversa").update({ triagem_concluida_em: ctx.conversa.triagem_concluida_em }).eq("id", ctx.conversa.id);
+    await registrarConversao(ctx.conversa.id, ctx.conversa.gclid, CONVERSAO.lead);
     // No expediente, o Dr. Breno recebe a triagem para decidir o atendimento.
     // Urgente já gerou o e-mail próprio; nos demais, o Dr. Breno recebe a triagem.
     if (passo !== "urgente") await avisarTriagemConcluida(ctx, f, urg, resumo, passo === "agendar");
@@ -955,9 +1580,9 @@ async function podeOferecer(ctx: Ctx, formato: string): Promise<{ ok: true; f: R
   if (!podeAgendarSozinho()) return { ok: false, motivo: "Agora é horário de expediente: o Dr. Breno vai analisar e retornar para marcar. Diga isso ao cliente." };
   if (!ctx.conversa.triagem_concluida_em) return { ok: false, motivo: "Conclua a triagem (concluir_triagem) antes de oferecer horários." };
   const f = await lerFicha(ctx);
-  const urg = classificarUrgencia(f);
-  if (urg.nivel === "urgente") return { ok: false, motivo: "Caso urgente: não agendar automaticamente. O Dr. Breno já foi avisado e vai retornar." };
-  if (f.area_triagem !== "PAD/sindicância") return { ok: false, motivo: "Só casos de PAD/sindicância são agendados automaticamente. Diga que o Dr. Breno vai avaliar e retornar." };
+  // Urgência não bloqueia o agendamento: o e-mail de prioridade já saiu, e o cliente
+  // sai daqui com dia e hora em vez de ficar esperando um retorno.
+  if (!ehServidor(f)) return { ok: false, motivo: "Só casos de servidor público são agendados automaticamente. Diga que o Dr. Breno vai avaliar e retornar." };
   if (f.papel === "Membro de comissão / chefia / denunciante") return { ok: false, motivo: "Possível conflito de interesse: não agendar. Diga que o Dr. Breno vai retornar." };
   if (formato === "Presencial" && !CIDADES_PRESENCIAL.includes(semAcento(String(f.cidade ?? "")))) {
     return { ok: false, motivo: `Atendimento presencial é só para Petrolina, Juazeiro e região. Para ${f.cidade ?? "a cidade informada"}, ofereça consulta online pelo Google Meet.` };
@@ -1133,6 +1758,7 @@ async function agendarConsulta(ctx: Ctx, e: any) {
 
   await sb.from("lead").update({ etapa: "consulta", atualizado_em: new Date().toISOString() }).eq("id", ctx.conversa.lead_id);
   await gravarFicha(ctx, { formato, encaminhamento: "Agendou automaticamente" });
+  await registrarConversao(ctx.conversa.id, ctx.conversa.gclid, CONVERSAO.consulta);
 
   const rotulo = rotuloHorario(data, min);
   await avisarPorEmail(`Consulta marcada pela assistente — ${nome}, ${rotulo}`,
@@ -1216,12 +1842,19 @@ async function encaminharHumano(ctx: Ctx, motivo: string) {
 }
 
 // deno-lint-ignore no-explicit-any
+/* Em que pé está o caso: na trilha do procedimento é a fase; na do direito negado
+   é o que a administração respondeu. O e-mail mostra o que existir. */
+// deno-lint-ignore no-explicit-any
+const emQuePe = (f: Record<string, any>) =>
+  ehDireitoNegado(f) ? (f.situacao_pedido ?? "—") : (f.fase ?? "—");
+
+// deno-lint-ignore no-explicit-any
 async function avisarUrgencia(ctx: Ctx, f: Record<string, any>, u: Urgencia) {
-  await avisarPorEmail(`🔴 URGENTE — PAD: ${f.nome ?? ctx.conversa.wa_nome ?? ctx.conversa.telefone}`,
+  await avisarPorEmail(`🔴 URGENTE — ${f.assunto ?? "Servidor público"}: ${f.nome ?? ctx.conversa.wa_nome ?? ctx.conversa.telefone}`,
     `<p><b>Motivo:</b> ${escHtml(u.motivos.join("; "))}</p>` +
     `<p><b>WhatsApp:</b> <a href="https://wa.me/${ctx.conversa.telefone}">${ctx.conversa.telefone}</a><br>` +
     `<b>Vínculo:</b> ${escHtml([f.ente, f.orgao, f.cargo].filter(Boolean).join(" · ") || "—")}<br>` +
-    `<b>Fase:</b> ${escHtml(f.fase ?? "—")}</p>` +
+    `<b>Assunto:</b> ${escHtml(f.assunto ?? "—")} · <b>Situação:</b> ${escHtml(emQuePe(f))}</p>` +
     (u.alertas.length ? `<p><b>Para conferir:</b><br>${u.alertas.map(escHtml).join("<br>")}</p>` : "") +
     `<p><a href="${SISTEMA_URL}/#/ficha/${ctx.conversa.ficha_id}">Abrir a ficha</a></p>`);
 }
@@ -1230,7 +1863,7 @@ async function avisarUrgencia(ctx: Ctx, f: Record<string, any>, u: Urgencia) {
 async function avisarTriagemConcluida(ctx: Ctx, f: Record<string, any>, u: Urgencia, resumo: string, oferecendo = false) {
   await avisarPorEmail(`Triagem concluída — ${f.nome ?? ctx.conversa.telefone} (${u.nivel})`,
     `<p>${escHtml(resumo)}</p>` +
-    `<p><b>Cidade:</b> ${escHtml(`${f.cidade ?? "?"}/${f.uf ?? "?"}`)} · <b>Fase:</b> ${escHtml(f.fase ?? "—")}</p>` +
+    `<p><b>Cidade:</b> ${escHtml(`${f.cidade ?? "?"}/${f.uf ?? "?"}`)} · <b>Assunto:</b> ${escHtml(f.assunto ?? "—")} · <b>Situação:</b> ${escHtml(emQuePe(f))}</p>` +
     (u.alertas.length ? `<p><b>Para conferir:</b><br>${u.alertas.map(escHtml).join("<br>")}</p>` : "") +
     (oferecendo
       ? `<p>Fora do expediente: a assistente está oferecendo horários. Se ele marcar, chega outro e-mail; se não, retome por aqui.</p>`
