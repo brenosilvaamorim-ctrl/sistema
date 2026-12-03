@@ -266,7 +266,9 @@ Deno.serve(async (req) => {
             escritorio_id: esc!.id, processo_id: proc?.id ?? null, caso_id: proc?.caso_id ?? null,
             tipo: 'audiencia', titulo: `Audiência — ${c.numeroprocessocommascara}`,
             descricao: `Detectada automaticamente na intimação de ${c.data_disponibilizacao}. Confira no PJe.`,
-            inicio: `${a.data}T${a.hora ?? '09:00'}:00-03:00`, local: c.nomeOrgao,
+            // `evento.inicio` guarda a hora de parede de Petrolina com rótulo UTC (a tela recorta o
+            // texto). Com −03:00, a audiência das 9h aparecia às 12h.
+            inicio: `${a.data}T${a.hora ?? '09:00'}:00+00:00`, local: c.nomeOrgao,
           });
           rel.audiencias++;
         }

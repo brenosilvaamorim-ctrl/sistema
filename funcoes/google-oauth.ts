@@ -96,10 +96,17 @@ Deno.serve(async (req) => {
     erro: 'Falta GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET em Supabase → Edge Functions → Secrets.',
   }, 400);
 
-  const { data: esc } = await db.from('escritorio').select('id').limit(1).maybeSingle();
+  // Só quem é da equipe, e está ativo, conecta. Antes bastava estar logado: alguém da
+  // família ou a parceira conectava o próprio Google e recebia, na rodada seguinte, todos
+  // os prazos e audiências do escritório. O escritório vem da linha em `usuario`, não do
+  // "primeiro escritório da tabela".
+  const { data: membro } = await db.from('usuario')
+    .select('escritorio_id, ativo').eq('id', u.user.id).maybeSingle();
+  if (!membro?.escritorio_id || membro.ativo === false)
+    return json({ erro: 'Só a equipe do escritório conecta o Google Agenda.' }, 403);
   const nonce = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
   const { error } = await db.from('google_conta').upsert({
-    dono_id: u.user.id, escritorio_id: esc?.id ?? null,
+    dono_id: u.user.id, escritorio_id: membro.escritorio_id,
     nonce, nonce_em: new Date().toISOString(),
   }, { onConflict: 'dono_id' });
   if (error) return json({ erro: error.message }, 500);

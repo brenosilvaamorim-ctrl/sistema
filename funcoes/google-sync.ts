@@ -108,12 +108,20 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
   const conta_id = conta.dono_id;
   const nota = { criados: 0, atualizados: 0, apagados: 0, vindos: 0, divergencias: 0 };
 
+  // A chave de serviço passa por cima da RLS, então o filtro tem de estar aqui: só o
+  // escritório da conta, e só se o dono ainda for da equipe e estiver ativo. Antes as três
+  // leituras não filtravam nada — qualquer Google conectado recebia a agenda inteira.
+  const esc = conta.escritorio_id;
+  const { data: membro } = await db.from('usuario').select('escritorio_id, ativo').eq('id', conta_id).maybeSingle();
+  if (!esc || membro?.escritorio_id !== esc || membro?.ativo === false)
+    throw new Error('Esta conta do Google não pertence a ninguém ativo da equipe; nada foi sincronizado.');
+
   const [pz, ev, cs, lk] = await Promise.all([
     db.from('prazo').select('id, descricao, providencia, data_fatal, dias, situacao, caso:caso_id(titulo), intimacao:intimacao_id(numero_formatado, orgao)')
-      .in('situacao', ['sugerido', 'confirmado']),
+      .eq('escritorio_id', esc).in('situacao', ['sugerido', 'confirmado']),
     db.from('evento').select('id, tipo, titulo, descricao, inicio, fim, dia_inteiro, local, link_sala, origem, cliente:cliente_id(nome), caso:caso_id(titulo)')
-      .not('situacao', 'in', '("concluida","cancelada")'),
-    db.from('caso').select('id, titulo, prescricao_em, prescricao_obs').not('prescricao_em', 'is', null),
+      .eq('escritorio_id', esc).not('situacao', 'in', '("concluida","cancelada")'),
+    db.from('caso').select('id, titulo, prescricao_em, prescricao_obs').eq('escritorio_id', esc).not('prescricao_em', 'is', null),
     db.from('google_link').select('*').eq('dono_id', conta_id),
   ]);
 
@@ -203,7 +211,10 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
       const { data: novo } = await db.from('evento').insert({
         escritorio_id: conta.escritorio_id, tipo: 'reuniao', titulo: g.summary || '(sem título)',
         descricao: g.description || null, inicio: `${dia}T${hora}`,
-        fim: g.end?.dateTime || null, dia_inteiro: !!g.start?.date,
+        // Hora de parede rotulada como UTC, igual ao início (ver a nota de `evento`): gravar o
+        // dateTime do Google com o −03:00 deixava o fim três horas depois do que era.
+        fim: g.end?.dateTime ? `${SO_DATA(g.end.dateTime)}T${String(g.end.dateTime).slice(11, 19)}` : null,
+        dia_inteiro: !!g.start?.date,
         local: g.location || null, situacao: 'agendada', origem: 'google',
         google_event_id: g.id,
       }).select('id').maybeSingle();
@@ -235,7 +246,7 @@ Deno.serve(async (req) => {
   if (t && t.length >= 16) {
     const { data: esc } = await db.from('escritorio').select('id').eq('agenda_token', t).maybeSingle();
     if (!esc) return json({ erro: 'token inválido' }, 403);
-    contas = (await db.from('google_conta').select('*').eq('ativo', true).not('refresh_token', 'is', null)).data || [];
+    contas = (await db.from('google_conta').select('*').eq('escritorio_id', esc.id).eq('ativo', true).not('refresh_token', 'is', null)).data || [];
   } else {
     const jwt = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
     const { data: u } = await db.auth.getUser(jwt);

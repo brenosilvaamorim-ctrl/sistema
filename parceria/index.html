@@ -270,7 +270,10 @@ const app = document.getElementById('app');
 
 const esc = s => String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const br = s => s ? String(s).slice(0,10).split('-').reverse().join('/') : '—';
-const hoje = () => new Date().toISOString().slice(0,10);
+/* Data de hoje pelo relógio de Petrolina, não a UTC: com toISOString, das 21h à meia-noite o
+   sistema já vivia no dia seguinte — baixa gravada com a data de amanhã, Fechamento do mês
+   virando o mês em 31/12 às 22h. 'sv' é o locale que escreve AAAA-MM-DD. */
+const hoje = () => new Date().toLocaleDateString('sv');
 const dias = d => Math.round((Date.parse(String(d).slice(0,10)+'T00:00:00Z') - Date.parse(hoje()+'T00:00:00Z'))/864e5);
 const rs = v => Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const numOuNulo = v => { const t = String(v ?? '').replace(/\./g,'').replace(',', '.').trim();

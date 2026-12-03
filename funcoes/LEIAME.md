@@ -68,6 +68,15 @@ conferido contra `escritorio.backup_token`), `agenda-ics` e `google-sync` (`agen
 `google-oauth` (nonce guardado no banco), `whatsapp-bot` (segredo no endereço do webhook,
 comparado em tempo constante), `convidar-membro` (exige perfil titular) e `nota-fiscal`.
 
+**Google Agenda, desde 03/12/2026:** `google-oauth` só deixa conectar quem tem linha ativa em
+`usuario`, e grava o escritório dessa linha (antes bastava estar logado, e o vínculo ia para o
+primeiro escritório da tabela). `google-sync` lê prazos, eventos e prescrições só do escritório
+da conta, e pula a conta cujo dono saiu da equipe ou foi desativado — pela chave de serviço, sem
+esse filtro, qualquer Google conectado (família, parceira) recebia a agenda inteira.
+
+`migrar-08` foi apagada do repositório em 03/12/2026: rodava DDL sem conferir ninguém e
+devolvia o `agenda_token`. Se ainda existir no Supabase, apagar lá também.
+
 `consulta-meet` também tem conferência própria, e desde a parceria ela tem duas portas: aceita
 um login ativo em `usuario` **ou** um membro ativo de parceria ativa — **implantada assim no
 Supabase em 09/11/2026**, e conferida marcando uma consulta por vídeo pela porta da parceria: a
