@@ -330,7 +330,7 @@ function telaLogin(msg){
   };
 }
 
-const MENUCASA = [['anotar','Anotar gasto'],['dinheiro','Dinheiro'],['faturas','Faturas'],['casa','A casa'],['familia','Quem somos']];
+const MENUCASA = [['anotar','Anotar gasto'],['dinheiro','Dinheiro'],['faturas','Faturas'],['revisar','A revisar'],['casa','A casa'],['familia','Quem somos']];
 const ICS = {
   dia:'<path d="M3 9h18M7 3v4M17 3v4"/><rect x="3" y="5" width="18" height="16" rx="3"/>',
   pes:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .7 3.2 2.4 3.5 5.2"/>',
@@ -344,7 +344,7 @@ const ICS = {
 const icone = (k, cor) => `<span class="ic" style="--c:${cor}"><svg viewBox="0 0 24 24">${ICS[k]}</svg></span>`;
 /* Menu lateral (11/2026), como o do escritório. São só três telas, então sem grupos: cada uma
    com seu ícone. */
-const MENUCASA_IC = { anotar:['lap','var(--serie)'], dinheiro:['din','var(--good)'], faturas:['esc','var(--serie)'], casa:['casa','var(--warn)'], familia:['pes','var(--taref)'] };
+const MENUCASA_IC = { anotar:['lap','var(--serie)'], dinheiro:['din','var(--good)'], faturas:['esc','var(--serie)'], revisar:['con','var(--warn)'], casa:['casa','var(--warn)'], familia:['pes','var(--taref)'] };
 window.addEventListener('hashchange', () => document.body.classList.remove('menu-aberto'));
 function menu(atual){
   document.body.classList.add('com-menu');
@@ -572,6 +572,7 @@ async function carregarPessoal(){
     .not('projeto_id','is',null).limit(5000);
   const { data: fp } = await sb.from('pessoal_fin_parcela').select('*').order('competencia');
   const { data: rg } = await sb.from('pessoal_regra').select('*').order('padrao');
+  const { data: cartoes } = await sb.from('pessoal_cartao').select('*').order('final');
   /* O último pagamento de cada conta fixa: é o valor esperado da conta que muda todo mês. */
   const { data: up } = await sb.from('pessoal_lancamento').select('recorrente_id,valor,data')
     .not('recorrente_id', 'is', null).order('data', { ascending: false }).limit(500);
@@ -588,7 +589,7 @@ async function carregarPessoal(){
   (tp||[]).forEach(l => { projTot[l.projeto_id] = (projTot[l.projeto_id]||0) + Number(l.valor); });
   PES = { uid, fam: FAM.id, contas: ct.data||[], cats: cg.data||[], fins: fi.data||[], projs: pj.data||[],
           recs: rc.data||[], metas: mt.data||[], lancs: lc.data||[], distrib: ds.data||[],
-          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], ultimoPago, hist: hist||[], __projTot: projTot };
+          candidatos: cand||[], parcelasFin: fp||[], regras: rg||[], cartoes: cartoes||[], ultimoPago, hist: hist||[], __projTot: projTot };
   return PES;
 }
 
@@ -712,6 +713,13 @@ const ehPagamentoFatura = d => /\b(pagamento|pagto|pgto|pag fat|pagamentos)\b/.t
 /* O mês em que uma fatura conta, como 'aaaa-mm-01'. */
 const compDaFatura = x => { const m = mesDaFatura(x); return m ? m + '-01' : null; };
 /* Soma das compras de uma fatura: saídas menos estornos, sem o pagamento da anterior. */
+/* ---- De quem é a compra (banco/81). pessoa_id vazio é "da casa". */
+const nomePessoa = id => id ? (FAM.membros.find(m => m.id === id)?.nome || 'alguém') : 'da casa';
+const pessoaDoCartao = final => final ? (PES?.cartoes || []).find(c => c.final === final)?.pessoa_id ?? null : null;
+const opcoesPessoa = sel => `<option value="">da casa</option>` +
+  FAM.membros.map(m => `<option value="${m.id}"${m.id === sel ? ' selected' : ''}>${esc(m.nome || m.email)}</option>`).join('');
+/* Quem anota um gasto à mão é quem o fez, até alguém dizer outra coisa. */
+const euMembro = () => FAM.membros.find(m => m.usuario_auth === FAM.uid)?.id || null;
 function somaFatura(linhas){
   return Math.round((linhas || []).reduce((a, l) => l.tipo === 'saida' ? a + Number(l.valor)
     : ehPagamentoFatura(l.descricao) ? a : a - Number(l.valor), 0) * 100) / 100;
@@ -791,7 +799,8 @@ function lerCsv(txt, tipoDoc){
   if (ic < 0) throw new Error('não achei o cabeçalho com as colunas de data e valor neste CSV');
   const cab = rows[ic].map(norm), acha = re => cab.findIndex(c => re.test(c));
   const k = { data: acha(/^(data|date|dt)/), desc: acha(/descri|historico|title|titulo|estabelecimento|lancamento|memo|detalhe/),
-    valor: acha(/^(valor|amount|value)(?!.*(dolar|us\$|usd))/), deb: acha(/debito|saida/), cred: acha(/credito|entrada/), tipo: acha(/^(tipo|d\/c|natureza)$/), parc: acha(/^parcela/) };
+    valor: acha(/^(valor|amount|value)(?!.*(dolar|us\$|usd))/), deb: acha(/debito|saida/), cred: acha(/credito|entrada/), tipo: acha(/^(tipo|d\/c|natureza)$/), parc: acha(/^parcela/),
+    cartao: acha(/^(cartao|final|portador|titular)/) };
   if (k.valor < 0) k.valor = acha(/valor.*(r\$|real)|r\$/);
   const dt = s => { s = String(s).trim(); let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
     m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/); if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`; return ''; };
@@ -810,7 +819,11 @@ function lerCsv(txt, tipoDoc){
     const descricao = (k.desc >= 0 ? r[k.desc] : r.filter((c, i) => i !== k.data && i !== k.valor).join(' ')).trim();
     const colPar = k.parc >= 0 && /\d/.test(r[k.parc]) ? r[k.parc] : (/\d+\s*\/\s*\d+/.test(marca) ? r[k.tipo] : '');
     const par = colPar ? extParcela(colPar) : extParcela(descricao);
-    lancamentos.push({ data, descricao: descricao + (colPar && par.parcela && !/\d+\s*\/\s*\d+/.test(descricao) ? ` (${par.parcela}/${par.total_parcelas})` : ''),
+    /* Coluna do cartão (banco que exporta titular e adicional juntos): os 4 últimos dígitos, ou o
+       nome do portador quando a coluna traz nome em vez de número. */
+    const cc = k.cartao >= 0 ? String(r[k.cartao] || '').trim() : '';
+    const cartao_final = cc ? ((cc.match(/(\d{4})\D*$/) || [])[1] || cc.toUpperCase().slice(0, 40)) : null;
+    lancamentos.push({ data, cartao_final, descricao: descricao + (colPar && par.parcela && !/\d+\s*\/\s*\d+/.test(descricao) ? ` (${par.parcela}/${par.total_parcelas})` : ''),
       valor: Math.round(Math.abs(v) * 100) / 100, tipo: saida ? 'saida' : 'entrada', categoria_sugerida: '', ...par });
   }
   const ds = lancamentos.map(l => l.data).sort();
@@ -943,6 +956,15 @@ window.verArquivoExtrato = async (caminho) => {
 
 window.marcarLinha = (i, el) => { if (el.checked) EXTMARCA.add(i); else EXTMARCA.delete(i); pintarResumoExt(); };
 window.catLinha    = (i, v) => { EXTCAT[i] = v || null; };
+/* Guarda de quem é um cartão; vale para esta conferência e para as próximas faturas. */
+window.donoDoCartao = async (final, pessoa) => {
+  if (pessoa === '?') return;
+  const { error } = await sb.from('pessoal_cartao').upsert({ familia_id: PES.fam, final, pessoa_id: pessoa || null },
+    { onConflict: 'familia_id,final' });
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  PES.cartoes = (await sb.from('pessoal_cartao').select('*').order('final')).data || [];
+  telaExtrato(EXT.id, EXT.bruto, true);
+};
 window.nomeLinha   = (i, v) => { v = v.trim(); if (v) EXTNOME[i] = v; else delete EXTNOME[i]; };
 window.sempreLinha = (i, on) => { if (on) EXTSEMPRE.add(i); else EXTSEMPRE.delete(i); };
 /* Vencimento e total da fatura corrigidos na conferência: guardam no arquivo lido (se já foi
@@ -1006,6 +1028,7 @@ window.importarExtrato = async () => {
              descricao: EXTNOME[i] || EXT.boleto?.[i]?.descricao || l.descricao, descricao_original: l.descricao,
              categoria_id: EXTCAT[i] !== undefined ? EXTCAT[i] : (catId(l.categoria_sugerida) || EXT.boleto?.[i]?.categoria_id || null),
              ...(EXT.boleto?.[i] ? { recorrente_id: EXT.boleto[i].id } : {}),
+             cartao_final: l.cartao_final || null, pessoa_id: pessoaDoCartao(l.cartao_final),
              situacao: 'pago', origem: 'extrato', extrato_id: EXT.id || null,
              ...(comp ? { competencia: comp } : {}),
              hash_origem: digital(l.data, l.valor, l.descricao) };
@@ -1185,6 +1208,17 @@ async function telaExtrato(id, bruto, manterMarcas){
     ${d.total_fatura ? 'de <b>'+rs(d.total_fatura)+'</b> ' : ''}— é o mesmo dinheiro.
     Lance as compras <b>ou</b> o pagamento da fatura, nunca os dois, senão a despesa conta em dobro.</div>
 
+  ${(() => { const finais = [...new Set(linhas.map(l => l.cartao_final).filter(Boolean))];
+    if (!finais.length) return '';
+    EXT.finais = finais;   /* referência pela posição: nome de portador pode ter apóstrofo */
+    return `<div class="card"><h2>De quem é cada cartão</h2>
+      <p class="meta">Esta fatura traz ${finais.length} cartão(ões). Diga de quem é cada um uma vez; nas próximas faturas as compras já entram com a pessoa.</p>
+      <div style="padding:0 18px 14px;display:flex;gap:16px;flex-wrap:wrap">
+      ${finais.map((f, k) => `<label style="display:flex;gap:6px;align-items:center">${/^\d{4}$/.test(f) ? 'final <b>' + esc(f) + '</b>' : '<b>' + esc(f) + '</b>'}
+        <select onchange="donoDoCartao(EXT.finais[${k}], this.value)">
+          ${(PES.cartoes || []).some(c => c.final === f) ? '' : '<option value="?" selected>— de quem? —</option>'}${opcoesPessoa(pessoaDoCartao(f))}</select></label>`).join('')}
+      </div></div>`; })()}
+
   <div class="card"><h2>Em que mês esta fatura conta</h2>
     <div style="padding:0 18px 14px;display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">
       <label style="display:flex;flex-direction:column;gap:3px"><span class="sub" style="margin:0">vencimento</span>
@@ -1242,6 +1276,7 @@ async function telaExtrato(id, bruto, manterMarcas){
           : `<label style="display:inline-flex;gap:4px;align-items:center;margin-left:6px;cursor:pointer">
               <input type="checkbox" ${EXTSEMPRE.has(i)?'checked':''} onchange="sempreLinha(${i}, this.checked)">usar sempre</label>`}</span>
         ${l.parcela?`<span class="sub">parcela ${l.parcela}${l.total_parcelas?' de '+l.total_parcelas:''}</span>`:''}
+        ${l.cartao_final?`<span class="sub">cartão ${/^\d{4}$/.test(l.cartao_final) ? 'final ' : ''}${esc(l.cartao_final)} · ${(PES.cartoes||[]).some(c => c.final === l.cartao_final) ? esc(nomePessoa(pessoaDoCartao(l.cartao_final))) : 'de quem? (veja acima)'}</span>`:''}
         ${boleto[i]?`<span class="sub" style="color:var(--ok)">● parece o boleto <b>${esc(boleto[i].descricao)}</b>: importado, entra como o pagamento dele neste mês</span>`:''}
         ${assinatura[i]?`<span class="sub" style="color:var(--ok)">● assinatura <b>${esc(assinatura[i].descricao)}</b></span>`:''}
         ${jaLancado[i]?'<span class="sub" style="color:var(--warn)">▲ já existe um lançamento igual neste dia e valor</span>':''}
@@ -1418,6 +1453,83 @@ async function telaParcelas(){
   </main>` + rodape();
 }
 
+/* ============================================================ A REVISAR
+   A caixa de entrada das compras (12/2026). Fatura importada às pressas deixa linha sem
+   categoria e com o nome do jeito do banco; aqui elas ficam juntas, de todos os meses, até
+   alguém dar nome, categoria e dono, ou dizer que está certo assim. "Usar sempre" vira regra
+   e já arruma, de uma vez, as outras compras com o mesmo trecho do banco. Fica de fora o que
+   tem dono por construção: meta, projeto, financiamento e pagamento de conta fixa. */
+async function compraParaRevisar(){
+  const { data, error } = await sb.from('pessoal_lancamento').select('*')
+    .eq('tipo', 'saida').eq('revisado', false)
+    .is('meta_id', null).is('projeto_id', null).is('financiamento_id', null).is('recorrente_id', null)
+    .order('data', { ascending: false }).limit(400);
+  if (error) throw error;
+  return (data || []).filter(l => !l.categoria_id || (l.descricao_original && l.descricao === l.descricao_original));
+}
+async function telaRevisar(){
+  await carregarPessoal();
+  app.innerHTML = menu('revisar') + '<main><p class="meta">procurando…</p></main>';
+  let lista;
+  try { lista = await compraParaRevisar(); }
+  catch (e) { return app.innerHTML = menu('revisar') + `<main><div class="aviso">Erro: ${esc(e.message)}</div></main>`; }
+  const cats = PES.cats.filter(c => c.tipo !== 'entrada' && c.ativo !== false);
+  app.innerHTML = menu('revisar') + `
+  <main><h1>Compras a revisar</h1>
+  <p class="meta">Compras sem categoria ou com o nome do jeito do banco, de todos os meses. Dê nome, categoria e
+    dono; ou, se estiver certo como está, marque "está certo". "Usar sempre" guarda a regra e arruma de uma vez
+    as outras compras com o mesmo trecho do banco.</p>
+  ${lista.length ? `<div class="card"><h2>${lista.length} compra(s)</h2>
+    ${lista.map(l => { const doBanco = l.descricao_original && l.descricao === l.descricao_original;
+      return `<div style="padding:10px 18px;border-top:1px solid var(--ln)">
+      <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div><b>${esc(l.descricao || '—')}</b><span class="sub">${br(l.data)} · conta em ${mesCurto(String(l.competencia).slice(0,7))}
+          ${l.cartao_final ? ' · cartão ' + esc(l.cartao_final) : ''}${!l.categoria_id ? ' · <span style="color:var(--warn)">sem categoria</span>' : ''}${doBanco ? ' · <span style="color:var(--warn)">nome do banco</span>' : ''}</span></div>
+        <b style="white-space:nowrap">${Number(l.valor) < 0 ? '+ ' + rs(-l.valor) + ' (estorno)' : rs(l.valor)}</b></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
+        <input id="rv-nome-${l.id}" value="${doBanco ? '' : esc(l.descricao || '')}" placeholder="${esc(l.descricao_original || 'nome')}" style="min-width:200px;flex:1">
+        <select id="rv-cat-${l.id}"><option value="">— categoria —</option>${cats.map(c => `<option value="${c.id}"${c.id === l.categoria_id ? ' selected' : ''}>${esc(c.nome)}</option>`).join('')}</select>
+        <select id="rv-pes-${l.id}" title="de quem é">${opcoesPessoa(l.pessoa_id)}</select>
+        ${l.descricao_original ? `<label class="sub" style="display:inline-flex;gap:4px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" id="rv-sempre-${l.id}">usar sempre</label>` : ''}
+        <button class="btn ok" onclick="guardarRevisao('${l.id}')">Guardar</button>
+        <button class="btn" onclick="revisadoComoEsta('${l.id}')">está certo</button>
+      </div></div>`; }).join('')}
+  </div>` : '<div class="card"><div class="vazio">Nada a revisar. Tudo tem nome e categoria. ✓</div></div>'}
+  </main>` + rodape();
+}
+window.guardarRevisao = async (id) => {
+  const v = k => document.getElementById(k + id)?.value ?? '';
+  const nome = v('rv-nome-').trim(), cat = v('rv-cat-') || null, pessoa = v('rv-pes-') || null;
+  const sempre = document.getElementById('rv-sempre-' + id)?.checked;
+  const { data: l } = await sb.from('pessoal_lancamento').select('descricao,descricao_original').eq('id', id).maybeSingle();
+  if (!l) return telaRevisar();
+  const { error } = await sb.from('pessoal_lancamento').update({ descricao: nome || l.descricao, categoria_id: cat,
+    pessoa_id: pessoa, revisado: true }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  if (sempre && l.descricao_original && (nome || cat)) {
+    const padrao = padraoSugerido(l.descricao_original);
+    const r = await guardarRegra(padrao, nome, cat);
+    if (r.error) alert('A compra foi guardada, mas a regra não: ' + r.error.message);
+    else { const n = await aplicarRegraNoPassado(parcChave(padrao), semParcela(nome), cat);
+      if (n.erro) alert('A regra foi guardada, mas não deu para arrumar as outras compras: ' + n.erro); }
+  }
+  telaRevisar();
+};
+window.revisadoComoEsta = async (id) => {
+  const pessoa = document.getElementById('rv-pes-' + id)?.value || null;
+  const { error } = await sb.from('pessoal_lancamento').update({ revisado: true, pessoa_id: pessoa }).eq('id', id);
+  if (error) return alert('Não deu para guardar: ' + error.message);
+  telaRevisar();
+};
+/* No Dinheiro: quantas compras esperam revisão (o número vem depois da tela pintada). */
+async function resumoRevisar(){
+  const alvo = document.getElementById('rev-cont'); if (!alvo) return;
+  try { const n = (await compraParaRevisar()).length;
+    alvo.innerHTML = n ? `<b>${n}</b> compra(s) sem categoria ou com o nome do banco. <a href="#/revisar">Revisar →</a>`
+      : 'Nenhuma compra a revisar. ✓'; }
+  catch (e) { alvo.textContent = ''; }
+}
+
 /* ============================================================ FATURAS
    A fatura do cartão como unidade de controle (12/2026). Quem paga tudo no cartão não quer
    saber em que dia comprou: quer saber quanto vem na fatura, em que mês ela sai da conta, se
@@ -1583,6 +1695,16 @@ async function telaPessoal(){
         : `<p class="nota" style="margin:0 0 4px">Nenhuma fatura lida que vença neste mês.</p>
            ${PESMES >= hojeLocal().slice(0,7) ? '<div id="fat-prev"><span class="sub">calculando a previsão…</span></div>' : ''}`}
       <a href="#/faturas">Ver as faturas →</a></div></div>`; })()}
+
+  ${(() => { const conta = l => l.tipo === 'saida' && !l.projeto_id && !l.meta_id && !l.financiamento_id;
+    const por = {}; PES.lancs.filter(conta).forEach(l => { const k = l.pessoa_id || ''; por[k] = (por[k] || 0) + Number(l.valor); });
+    const temDono = Object.keys(por).some(k => k);
+    return `<div class="card"><h2>Compras de ${mesBr(PESMES).split(' de ')[0]}</h2><div style="padding:0 18px 16px">
+      <p style="margin:0 0 6px" id="rev-cont"><span class="sub">contando…</span></p>
+      ${temDono ? `<p style="margin:0">De quem: ${Object.entries(por).sort((a, b) => b[1] - a[1])
+          .map(([k, v]) => `${esc(nomePessoa(k || null))} <b>${rs(v)}</b>`).join(' · ')}</p>`
+        : '<p class="nota" style="margin:0">Nenhuma compra deste mês tem dono marcado ainda: tudo conta como "da casa".</p>'}
+    </div></div>`; })()}
 
   <div class="card"><h2>Compras parceladas</h2><div id="parc-resumo" style="padding:0 18px 16px"><span class="sub">calculando…</span></div></div>
 
@@ -1916,6 +2038,8 @@ async function telaPessoal(){
           <select id="ed-proj"><option value="">— nenhum —</option>
             ${PES.projs.map(x=>`<option value="${x.id}"${x.id===l.projeto_id?' selected':''}>${esc(x.nome)}</option>`).join('')}
           </select></label>
+        <label style="display:flex;flex-direction:column;gap:3px"><span class="sub" style="margin:0">de quem</span>
+          <select id="ed-pessoa">${opcoesPessoa(l.pessoa_id)}</select></label>
         <label style="display:flex;flex-direction:column;gap:3px;flex:1;min-width:180px"><span class="sub" style="margin:0">observação</span>
           <input id="ed-obs" value="${esc(l.obs||'')}" placeholder="ex.: presente da Maria"></label>
         <button class="btn ok" onclick="salvarLancamentoPessoal('${l.id}')">Guardar</button>
@@ -1936,7 +2060,7 @@ async function telaPessoal(){
       <div><b>${esc(l.descricao||'—')}</b><span class="sub">${br(l.data)}
         ${l.projeto_id?' · projeto':''}${l.origem==='recorrente'?' · fixa':''}${Number(l.valor)<0?' · estorno':''}
         ${l.descricao_original && l.descricao_original !== l.descricao ? ' · no banco: ' + esc(l.descricao_original) : ''}
-        ${l.obs ? ' · <i>' + esc(l.obs) + '</i>' : ''}</span></div>
+        ${l.obs ? ' · <i>' + esc(l.obs) + '</i>' : ''}${l.pessoa_id ? ' · ' + esc(nomePessoa(l.pessoa_id)) : ''}</span></div>
       <div style="display:flex;gap:10px;align-items:center">
         <select onchange="atribuirCategoriaPessoal('${l.id}', this.value)"
           title="categoria deste lançamento"
@@ -1953,6 +2077,7 @@ async function telaPessoal(){
   </main>` + rodape();
   resumoParcelas();
   resumoPrevisao();
+  resumoRevisar();
 }
 function gastoProjTotal(id){ return PES.__projTot?.[id] ?? 0; }
 
@@ -2073,7 +2198,7 @@ window.salvarAnotar = async function(){
     catId = r.data.id;
   }
   const { error } = await sb.from('pessoal_lancamento').insert({ dono_id: PES.uid, familia_id: PES.fam,
-    data: hojeLocal(), tipo:'saida', valor, descricao: desc, categoria_id: catId, origem:'manual' });
+    data: hojeLocal(), tipo:'saida', valor, descricao: desc, categoria_id: catId, origem:'manual', pessoa_id: euMembro() });
   if (error) { go.disabled = false; go.textContent = 'Pronto'; st.textContent = 'Não deu para guardar: ' + error.message; return; }
   ANOT = { cat:null, msg: `✅ Anotado: <b>${esc(b.nome)}</b>, ${rs(valor)}.` };
   telaAnotar();
@@ -2287,6 +2412,8 @@ window.salvarLancamentoPessoal = async function(id){
     data: v('ed-data'), tipo: v('ed-tipo'), valor,
     descricao: v('ed-desc') || null,
     obs: v('ed-obs').trim() || null,
+    pessoa_id: v('ed-pessoa') || null,
+    revisado: true,
     categoria_id: v('ed-cat') || null,
     projeto_id: v('ed-proj') || null
   }).eq('id', id).select('competencia,descricao_original').maybeSingle();
@@ -3069,6 +3196,7 @@ async function rota(){
   if (h.startsWith('#/extrato/') && h.length > '#/extrato/'.length) return abrirExtrato(h.slice('#/extrato/'.length));
   if (h.startsWith('#/extrato'))  return telaPessoal();
   if (h.startsWith('#/faturas'))  return telaFaturas();
+  if (h.startsWith('#/revisar'))  return telaRevisar();
   if (h.startsWith('#/parcelas')) return telaParcelas();
   return telaPessoal();
 }
