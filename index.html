@@ -874,7 +874,7 @@ function linhaPrazo(p, podeConfirmar){
       onchange="riscar('prazo','${p.id}',this)"></td>
     <td class="dt"><b>${br(p.data_fatal)}</b><span class="sub">${r===0?'hoje':(r<0?'há '+(-r)+'d':r+' dias')}</span></td>
     <td><span class="pill ${k}"><span aria-hidden="true">${ic}</span> ${tx}</span></td>
-    <td><b>${esc(p.descricao)}</b><span class="sub">${p.dias} dias úteis · ${esc(m.regime||'')}</span></td>
+    <td><b>${esc(p.descricao)}</b><span class="sub">${p.dias} dias úteis · ${esc(m.regime||'')}</span>${avisoIAPrazo(p)}${p.intimacao?.triagem_resumo ? `<span class="sub">IA: ${esc(p.intimacao.triagem_resumo)}</span>` : ''}</td>
     <td>${semCaso
       ? `<span class="pill warn" style="font-size:10.5px">sem caso</span>`
       : `<b>${esc(p.caso?.titulo || '—')}</b>`}<span class="sub">${esc(p.intimacao?.tribunal_sigla||'')} · ${esc(p.intimacao?.orgao||'')}</span></td>
@@ -1353,9 +1353,12 @@ function tabelaPrazos(titulo, nota, itens, podeConfirmar){
 }
 let PZLISTA = [];
 async function telaPrazos(){
-  const { data, error } = await sb.from('prazo')
-    .select('id,descricao,providencia,data_fatal,dias,situacao,confianca,trecho_origem,memoria_calculo,processo_id,caso_id,anotacao,resultado,prazo_origem_id,fatal,intimacao:intimacao_id(numero_formatado,tribunal_sigla,orgao,link_pje,critico),caso:caso_id(titulo)')
-    .in('situacao',['sugerido','confirmado']).order('data_fatal');
+  const camposPz = ia => 'id,descricao,providencia,data_fatal,dias,situacao,confianca,trecho_origem,memoria_calculo,processo_id,caso_id,anotacao,resultado,prazo_origem_id,fatal,intimacao:intimacao_id(numero_formatado,tribunal_sigla,orgao,link_pje,critico'
+    + (ia ? ',triagem,triagem_resumo,triagem_dias,triagem_trecho' : '') + '),caso:caso_id(titulo)';
+  let { data, error } = await sb.from('prazo').select(camposPz(true)).in('situacao',['sugerido','confirmado']).order('data_fatal');
+  /* Sem a migração 86 as colunas da triagem não existem: lê como antes, sem os rótulos da IA. */
+  if (error && /triagem/.test(error.message))
+    ({ data, error } = await sb.from('prazo').select(camposPz(false)).in('situacao',['sugerido','confirmado']).order('data_fatal'));
   if(error) return erro(error.message);
   const lista = data||[], sug = lista.filter(p=>p.situacao==='sugerido'), conf = lista.filter(p=>p.situacao==='confirmado');
   PZLISTA = lista;
@@ -1370,7 +1373,7 @@ async function telaPrazos(){
   const rowPz = p => { const r = dias(p.data_fatal), [k,,tx] = sit(r);
     return `<div class="dl-it pzrow${p.id===PZSEL?' sel':''}${p.intimacao?.critico?' critica':''}" data-id="${p.id}" onclick="selPz('${p.id}')" style="cursor:pointer;grid-template-columns:70px minmax(0,1fr) auto">
       <span class="h"><b style="color:var(--ink)">${br(p.data_fatal).slice(0,5)}</b><br><span style="font-size:11px;color:${r<0?'var(--crit)':'var(--i3)'}">${r===0?'hoje':(r<0?'há '+(-r)+'d':'em '+r+'d')}</span></span>
-      <span class="t">${p.intimacao?.critico ? pillCrit(p.intimacao.critico) + ' ' : ''}${p.resultado ? `<span class="pill ${PZRES[p.resultado][1]}" style="font-size:10.4px;padding:0 6px">${PZRES[p.resultado][0]}</span> ` : ''}<b>${esc(p.descricao)}</b>${p.anotacao ? ' <span title="tem anotação" aria-label="tem anotação">✎</span>' : ''}
+      <span class="t">${p.intimacao?.critico ? pillCrit(p.intimacao.critico) + ' ' : ''}${avisoIAPrazo(p) ? avisoIAPrazo(p) + ' ' : ''}${p.resultado ? `<span class="pill ${PZRES[p.resultado][1]}" style="font-size:10.4px;padding:0 6px">${PZRES[p.resultado][0]}</span> ` : ''}<b>${esc(p.descricao)}</b>${p.anotacao ? ' <span title="tem anotação" aria-label="tem anotação">✎</span>' : ''}
         <span class="sub">${p.caso ? esc(p.caso.titulo) : '<span style="color:var(--warn)">sem caso</span>'}${p.intimacao?.tribunal_sigla ? ' · ' + esc(p.intimacao.tribunal_sigla) : ''}</span></span>
       <span class="ac"><span class="pill ${k}" style="font-size:10.6px;padding:1px 7px">${tx}</span></span></div>`; };
   app.innerHTML = menu('prazos') + `
@@ -2553,6 +2556,28 @@ window.baixarIcs = () => {
 /* Ato crítico (banco/67): sentença, acórdão, liminar… A coluna intimacao.critico diz qual. */
 const ATOCRIT = { sentenca:'Sentença', acordao:'Acórdão', monocratica:'Decisão monocrática',
   embargos:'Embargos de declaração julgados', tutela:'Tutela / liminar', homologacao:'Homologação' };
+/* Triagem por IA (banco/86, funcoes/triar-intimacao.ts). A IA só rotula e sugere: não cria,
+   não cancela e não dá baixa — decisão do Breno em 03/12/2026. */
+const TRIAGEM_IA = {
+  exige_ato:         ['Exige ato nosso', 'crit'],
+  prazo_outra_parte: ['Prazo da outra parte', 'cin'],
+  so_ciencia:        ['Só ciência', 'good'],
+  duplicada:         ['Repetida', 'cin'],
+  indefinida:        ['IA não decidiu', 'warn'],
+};
+const TRIAGEM_BAIXAVEL = ['prazo_outra_parte', 'so_ciencia', 'duplicada'];
+const pillIA = i => i?.triagem && TRIAGEM_IA[i.triagem]
+  ? `<span class="pill ${TRIAGEM_IA[i.triagem][1]}" title="leitura da IA${i.triagem_resumo ? ': ' + esc(i.triagem_resumo) : ''}">IA · ${TRIAGEM_IA[i.triagem][0]}</span>` : '';
+/* Prazo sugerido cuja publicação a IA leu como da outra parte (ou só ciência, ou repetida):
+   provável descarte. E quando a IA leu outro número de dias, avisa a divergência. */
+const avisoIAPrazo = p => {
+  const t = p.intimacao?.triagem; if (!t || p.situacao !== 'sugerido') return '';
+  if (TRIAGEM_BAIXAVEL.includes(t))
+    return `<span class="pill warn" title="${esc(p.intimacao.triagem_resumo || '')}">IA: provável descarte — ${esc(TRIAGEM_IA[t][0].toLowerCase())}</span>`;
+  if (t === 'exige_ato' && p.intimacao.triagem_dias && p.dias && p.intimacao.triagem_dias !== p.dias)
+    return `<span class="pill warn" title="${esc(p.intimacao.triagem_trecho || '')}">IA leu ${p.intimacao.triagem_dias} dias, não ${p.dias}</span>`;
+  return '';
+};
 const pillCrit = k => k ? `<span class="pill" style="background:var(--crit);border-color:var(--crit);color:#fff">▲ ${esc(ATOCRIT[k] || k)}</span>` : '';
 const URG = { baixa:['Pouco urgente','cin'], normal:['Normal','ser'], alta:['Muito urgente','warn'], critica:['Não pode esperar','crit'] };
 let TEMCONV = null;
@@ -10220,6 +10245,39 @@ window.cadastrarDaPublicacao = async id => {
   telaPrazos();
 };
 window.filtrarTriagem = v => { TRIFILTRO = v; pintarTriagem(); };
+/* Baixa em lote do que a IA leu como sem ato nosso. Pede confirmação com o número exato, e só
+   alcança o que está na lista (o período escolhido) e ainda não foi lido. */
+window.baixarTriagemIA = async () => {
+  const ids = TRI.filter(i => !['sem_providencia','confirmada','cumprida'].includes(i.situacao)
+    && TRIAGEM_BAIXAVEL.includes(i.triagem)).map(i => i.id);
+  if (!ids.length) return;
+  if (!confirm(`Marcar como lidas ${ids.length} publicações que a IA leu como só ciência, prazo da outra parte ou repetidas?\n\nOs prazos sugeridos delas NÃO são apagados: continuam na lista acima, com a marca "provável descarte", para você decidir.`)) return;
+  const st = document.getElementById('ia-st'); if (st) st.textContent = 'gravando…';
+  const { error } = await sb.from('intimacao').update({ situacao: 'sem_providencia', lida_em: new Date().toISOString() }).in('id', ids);
+  if (error) { if (st) st.textContent = 'erro: ' + error.message; return; }
+  registrarAcao('baixou', 'intimacao', ids.length + ' publicações sem ato, pela leitura da IA');
+  telaPrazos();
+};
+/* Chama a triagem até não sobrar nada sem leitura (cada chamada lê até 16). O agendador faz o
+   mesmo a cada 30 minutos; o botão é para não esperar. */
+let TRIANDO = false;
+window.triarAgora = async () => {
+  if (TRIANDO) return; TRIANDO = true;
+  const st = document.getElementById('ia-st');
+  let total = 0;
+  try {
+    for (let volta = 0; volta < 30; volta++) {
+      if (st) st.textContent = `lendo… ${total} até agora`;
+      const j = await chamarFuncao('triar-intimacao', {});
+      total += j.triadas || 0;
+      if (j.erros?.length) console.warn('triagem:', j.erros);
+      if (!j.restantes || !j.triadas) break;
+    }
+    if (st) st.textContent = `${total} lidas ✓`;
+    telaPrazos();
+  } catch (e) { if (st) st.textContent = 'erro: ' + e.message; }
+  finally { TRIANDO = false; }
+};
 window.mudarDiasTri = v => { TRIDIAS = Number(v); telaPrazos(); };
 function pintarTriagem(){
   const alvo = document.getElementById('trilista'); if (!alvo) return;
@@ -10227,6 +10285,8 @@ function pintarTriagem(){
   const baixada = i => ['sem_providencia','confirmada','cumprida'].includes(i.situacao);
   let l = TRI.map(i => ({ i, c: classificar(i) }));
   if (TRIFILTRO === 'semprazo')        l = l.filter(x => !baixada(x.i) && !x.i.prazos.length);
+  else if (TRIFILTRO === 'ia_exige')   l = l.filter(x => !baixada(x.i) && x.i.triagem === 'exige_ato');
+  else if (TRIFILTRO === 'ia_baixavel') l = l.filter(x => !baixada(x.i) && TRIAGEM_BAIXAVEL.includes(x.i.triagem));
   else if (TRIFILTRO === 'pendentes')  l = l.filter(x => !baixada(x.i));
   else if (TRIFILTRO !== 'tudo')       l = l.filter(x => x.c.chave === TRIFILTRO);
   if (!l.length) return alvo.innerHTML =
@@ -10239,10 +10299,13 @@ function pintarTriagem(){
         <span class="pill ${c.cor}">${esc(c.rotulo)}</span>
         ${c.conf != null ? `<span class="pill ${cc}">${esc(rc)}</span>` : ''}
         ${baixada(i) ? '<span class="pill cin">baixada</span>' : ''}
+        ${pillIA(i)}
         <span class="sub" style="margin:0">${br(i.data_disponibilizacao)} · ${esc(i.tribunal_sigla||'')} · ${esc(i.orgao||'')}</span>
       </div>
       <div style="padding:0 16px 6px"><b>${esc(c.titulo)}</b>
         <div class="sub" style="margin-top:2px">${esc(c.explica)}</div>
+        ${i.triagem_resumo ? `<div class="sub" style="margin-top:4px;color:var(--ink)"><b>IA:</b> ${esc(i.triagem_resumo)}${i.triagem_dias ? ` · <b>${i.triagem_dias} dias</b>` : ''}${i.triagem_providencia ? ` · ${esc(i.triagem_providencia)}` : ''}</div>` : ''}
+        ${i.triagem === 'exige_ato' && !i.prazos.length && !baixada(i) ? `<div class="sub" style="margin-top:4px;color:var(--crit)"><b>A IA leu um ato a praticar e não há prazo lançado para esta publicação.</b> Leia e lance à mão se for o caso.</div>` : ''}
         <div class="sub" style="margin-top:4px">
           ${i.caso_id ? `Caso: <a class="lnk" href="#/caso/${i.caso_id}">${esc(i.caso?.titulo || 'ver')}</a>` :
             '<b style="color:var(--crit)">Processo não cadastrado</b>'}
@@ -10266,13 +10329,17 @@ function pintarTriagem(){
 }
 async function blocoTriagem(){
   const desde = new Date(Date.now() - TRIDIAS * 864e5).toISOString().slice(0,10);
-  const [it, pz, ev, rs] = await Promise.all([
-    sb.from('intimacao').select('id,numero_processo,numero_formatado,orgao,tribunal_sigla,tipo_comunicacao,tipo_documento,classe,data_disponibilizacao,texto,link_pje,situacao,processo_id,caso_id,critico,caso:caso_id(titulo)')
-      .gte('data_disponibilizacao', desde).order('data_disponibilizacao', { ascending:false }).limit(400),
+  const camposIt = ia => 'id,numero_processo,numero_formatado,orgao,tribunal_sigla,tipo_comunicacao,tipo_documento,classe,data_disponibilizacao,texto,link_pje,situacao,processo_id,caso_id,critico,caso:caso_id(titulo)'
+    + (ia ? ',triagem,triagem_resumo,triagem_parte,triagem_dias,triagem_providencia,triagem_trecho' : '');
+  const lerIt = ia => sb.from('intimacao').select(camposIt(ia))
+      .gte('data_disponibilizacao', desde).order('data_disponibilizacao', { ascending:false }).limit(400);
+  let [it, pz, ev, rs] = await Promise.all([
+    lerIt(true),
     sb.from('prazo').select('id,intimacao_id,descricao,data_fatal,dias,confianca,situacao').not('intimacao_id','is',null).limit(1000),
     sb.from('evento').select('id,titulo,inicio,tipo,descricao,processo_id').eq('tipo','audiencia').limit(1000),
     sb.from('informativo_rascunho').select('caso_id,status').eq('status','rascunho').limit(500),
   ]);
+  if (it.error && /triagem/.test(it.error.message)) it = await lerIt(false);   /* migração 86 ainda não rodou */
   if (it.error) return `<div class="card"><div class="vazio">Não consegui ler as publicações: ${esc(it.error.message)}</div></div>`;
   const rascunhos = new Set((rs.data||[]).map(r => r.caso_id));
   TRI = (it.data||[]).map(i => ({
@@ -10286,6 +10353,10 @@ async function blocoTriagem(){
   const baixada = i => ['sem_providencia','confirmada','cumprida'].includes(i.situacao);
   const pend = TRI.filter(i => !baixada(i)).length;
   const semProc = TRI.filter(i => !i.processo_id).length;
+  const iaBaixaveis = TRI.filter(i => !baixada(i) && TRIAGEM_BAIXAVEL.includes(i.triagem)).length;
+  const iaExige = TRI.filter(i => !baixada(i) && i.triagem === 'exige_ato').length;
+  const semIA = TRI.filter(i => !baixada(i) && !i.triagem).length;
+  const temIA = TRI.length > 0 && 'triagem' in TRI[0];   /* sem a migração 86, nada da IA aparece */
   return `
   <h1 style="margin-top:26px">Publicações que chegaram</h1>
   <p class="meta">Tudo o que o robô leu no Diário, com o que ele concluiu e o quanto confia na leitura.
@@ -10302,8 +10373,17 @@ async function blocoTriagem(){
       <span class="sub" id="rgt-st" style="margin:0"></span>
       <a class="lnk" href="#/regras" style="font-size:12px">ver e editar as regras</a>
     </div>
+    ${temIA ? `<div style="padding:0 18px 10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <span class="sub" style="margin:0">Leitura da IA:</span>
+      ${iaExige ? `<span class="pill crit">${iaExige} exigem ato nosso</span>` : ''}
+      ${iaBaixaveis ? `<button class="btn ok" onclick="baixarTriagemIA()" title="só ciência, prazo da outra parte e repetidas — das que estão na lista e ainda não foram lidas">Marcar como lidas as ${iaBaixaveis} que não pedem ato</button>` : ''}
+      ${semIA ? `<button class="btn" onclick="triarAgora()">Triar agora (${semIA} sem leitura)</button>` : ''}
+      <span class="sub" id="ia-st" style="margin:0"></span>
+    </div>` : ''}
     <div id="trif" style="padding:0 18px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <button class="btn" data-f="semprazo" onclick="filtrarTriagem('semprazo')">a conferir (fora os prazos acima)</button>
+      <button class="btn" data-f="ia_exige" onclick="filtrarTriagem('ia_exige')">IA: exigem ato</button>
+      <button class="btn" data-f="ia_baixavel" onclick="filtrarTriagem('ia_baixavel')">IA: não pedem ato</button>
       <button class="btn" data-f="pendentes" onclick="filtrarTriagem('pendentes')">todas a conferir</button>
       <button class="btn" data-f="prazo" onclick="filtrarTriagem('prazo')">com prazo</button>
       <button class="btn" data-f="audiencia" onclick="filtrarTriagem('audiencia')">audiências</button>

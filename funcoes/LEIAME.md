@@ -213,6 +213,30 @@ juntados, sem chamar o Claude e sem gravar: é o jeito barato de conferir o que 
 
 A tela publicada antes do passo 1 não quebra: sem a tabela, o quadro só não aparece.
 
+## Triagem das intimações (função `triar-intimacao`)
+
+A cada **30 minutos** lê, com o Sonnet 5.5 (`ANTHROPIC_API_KEY`), até 16 intimações ainda sem
+triagem, da mais nova para a mais velha, e grava em `intimacao.triagem*` se ela **exige ato
+nosso**, é **prazo da outra parte**, **só ciência**, **repetida** (mesmo processo e mesmo texto de
+outra já lida — essa sem chamar a IA) ou **indefinida**, com uma linha de resumo, o prazo em
+dias que leu e a frase em que se apoiou. Sem nada para triar, só consulta o banco e volta.
+
+**A IA só rotula e sugere** (decisão do Breno, 03/12/2026): não cria prazo, não cancela prazo e
+não dá baixa. Na tela, em Prazos e publicações, cada publicação mostra o rótulo; o botão *Marcar
+como lidas as N que não pedem ato* dá baixa em lote, com confirmação; prazo sugerido cuja
+publicação a IA leu como da outra parte ganha a marca *provável descarte*, e quem decide é ele.
+
+**Quem pode chamar:** a mesma conferência das outras — chave dos robôs (o agendador), chave de
+serviço ou login ativo do escritório (o botão *Triar agora*, que chama até esvaziar a fila).
+`?limite=N` (até 40) muda o tamanho da rodada. Falhou a leitura, tenta de novo na rodada
+seguinte; falhou duas vezes, marca *indefinida* para alguém ler o texto.
+
+**Instalar:** SQL Editor → `banco/86_triagem_intimacao.sql` (colunas e agendamento); depois
+Deploy a new function → Via Editor, nome `triar-intimacao`, **"Verify JWT" desligado**, como no
+`aviso-prazos`. A tela publicada antes do banco não quebra: lê sem os rótulos.
+Custo medido por estimativa: perto de US$ 0,01 por intimação; o acervo de 03/12 (≈320) sai
+abaixo de US$ 3.
+
 ## Conector do Claude (função `mcp-escritorio`)
 
 Deixa o Claude (claude.ai e Claude Desktop) consultar o sistema numa conversa: buscar
