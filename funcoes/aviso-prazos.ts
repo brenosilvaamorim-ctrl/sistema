@@ -155,7 +155,11 @@ Deno.serve(async (req) => {
     </p>
   </div>`;
 
-  const r = await fetch('https://api.resend.com/emails', {
+  /* Antes era uma tentativa só, e a função respondia 200 mesmo com o Resend recusando: o
+     agendador registrava sucesso e ninguém sabia que o aviso da manhã não tinha saído. Agora
+     tenta três vezes quando a falha é passageira (rede, 429, 5xx) e, se não sair, responde 502
+     com o motivo — fica no net._http_response e no registro da função. */
+  const enviar = () => fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${chave}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -169,7 +173,18 @@ Deno.serve(async (req) => {
       html,
     }),
   });
+  let r: Response | null = null, falha = '';
+  for (let t = 1; t <= 3; t++) {
+    try {
+      r = await enviar();
+      if (r.ok) { falha = ''; break; }
+      falha = `Resend ${r.status}: ${(await r.text()).slice(0, 300)}`;
+      if (r.status !== 429 && r.status < 500) break;     // erro nosso (chave, remetente): não adianta repetir
+    } catch (e) { falha = 'rede: ' + String(e); r = null; }
+    if (t < 3) await new Promise(ok => setTimeout(ok, 2000 * t));
+  }
+  if (falha) console.error('[aviso-prazos] e-mail não saiu —', falha);
 
-  return new Response(JSON.stringify({ ...resumo, email: r.status }, null, 2),
-    { headers: { 'Content-Type': 'application/json' } });
+  return new Response(JSON.stringify({ ...resumo, email: r?.status ?? 0, falha: falha || null }, null, 2),
+    { status: falha ? 502 : 200, headers: { 'Content-Type': 'application/json' } });
 });

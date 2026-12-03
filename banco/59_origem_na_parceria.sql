@@ -8,11 +8,13 @@
 --
 --   anuncio   → Google Ads, Meta Ads, Instagram (anúncio), WhatsApp direto
 --   organico  → Site, Site (orgânico), Instagram organico, Nao informado
---   indicacao → Indicacao de cliente, **Elvis**, **Mario**, **Weslley**, Paula
---   outro     → **Ueslley**, Indicação de outro advogado
+--   indicacao → Indicacao de cliente, nomes de pessoas que indicam, Paula
+--   outro     → nome de pessoa que indica, Indicação de outro advogado
 --   parceria  → Sindicato
 --
--- Os nomes em negrito são **quem indica trabalho para o escritório**. Isso é informação do
+-- (Em 03/12/2026 tirei daqui os primeiros nomes que estavam listados: o repositório é público.)
+--
+-- Os nomes de pessoas são **quem indica trabalho para o escritório**. Isso é informação do
 -- escritório, não da parceria: a Paula não tem por que saber de quem mais o Breno recebe
 -- indicação. É exatamente o tipo de coisa que a régra "as informações não se misturam" quer
 -- deixar de fora.

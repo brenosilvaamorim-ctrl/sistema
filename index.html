@@ -7931,12 +7931,15 @@ window.tirarDecisao = async id => {
 };
 async function telaJurimetria(){
   const [pr, cs, dc, pend, mvs] = await Promise.all([
-    sb.from('processo').select('id,numero_cnj,numero_formatado,tribunal_sigla,orgao,classe,assunto,data_ajuizamento,valor_causa,fase,caso_id,parte_ativa,parte_passiva').limit(2000),
-    sb.from('caso').select('id,titulo,area,resultado,encerrado_em,valor_causa').limit(2000),
+    /* O servidor corta cada resposta em 1000 linhas sem avisar: o `.limit(20000)` das
+       movimentações devolvia só as 1000 mais recentes (de ~21 mil), e a sugestão de resultado
+       ignorava quase todo o acervo. Tudo que pode passar de mil vem paginado. */
+    todasAsLinhas(() => sb.from('processo').select('id,numero_cnj,numero_formatado,tribunal_sigla,orgao,classe,assunto,data_ajuizamento,valor_causa,fase,caso_id,parte_ativa,parte_passiva')),
+    todasAsLinhas(() => sb.from('caso').select('id,titulo,area,resultado,encerrado_em,valor_causa')),
     sb.from('decisao').select('*').order('data', { ascending:false }).limit(300),
-    sb.from('processo').select('id,caso_id,numero_cnj,numero_formatado,tribunal_sigla,orgao,classe,parte_ativa,parte_passiva,caso:caso_id(id,cliente_id,cliente_lado,encerrado_em)')
-      .not('parte_ativa','is',null).limit(1000),
-    sb.from('movimentacao').select('processo_id,codigo,descricao,data').order('data', { ascending:false }).limit(20000),
+    todasAsLinhas(() => sb.from('processo').select('id,caso_id,numero_cnj,numero_formatado,tribunal_sigla,orgao,classe,parte_ativa,parte_passiva,caso:caso_id(id,cliente_id,cliente_lado,encerrado_em)')
+      .not('parte_ativa','is',null)),
+    todasAsLinhasJuntas(() => sb.from('movimentacao').select('processo_id,codigo,descricao,data', { count:'exact' }).order('data', { ascending:false })),
   ]);
   if (pr.error) return erro(pr.error.message);
   const casos = new Map((cs.data||[]).map(c=>[c.id,c]));
@@ -8443,6 +8446,19 @@ async function todasAsLinhas(monta) {
     out.push(...(r.data || []));
     if (!r.data || r.data.length < 1000) return { data: out, error: null };
   }
+}
+/* O mesmo, para tabela grande: conta antes e pede as páginas todas de uma vez, em vez de uma
+   depois da outra. A Jurimetria lê ~21 mil movimentações; em fila seriam vinte e tantas idas
+   ao servidor esperando cada uma. */
+async function todasAsLinhasJuntas(monta) {
+  const c = await monta().range(0, 0);
+  const n = c.count;                                   // monta() precisa pedir { count:'exact' }
+  if (c.error || n == null) return todasAsLinhas(monta);
+  const paginas = await Promise.all(Array.from({ length: Math.ceil(n / 1000) },
+    (_, i) => monta().order('id').range(i * 1000, i * 1000 + 999)));
+  const ruim = paginas.find(r => r.error);
+  if (ruim) return { data: [], error: ruim.error };
+  return { data: paginas.flatMap(r => r.data || []), error: null };
 }
 async function telaFinanceiro(){
   const [lc, ct, cl, nf, pa, pfc] = await Promise.all([

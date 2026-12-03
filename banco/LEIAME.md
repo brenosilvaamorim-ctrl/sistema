@@ -17,6 +17,16 @@ para que ele não dependa de nenhuma sessão de trabalho nem da memória de ning
 As migrações 01 a 23 foram aplicadas antes de esta pasta existir e os arquivos avulsos se
 perderam; o efeito de todas elas está no `estrutura-atual.sql`.
 
+**Números repetidos.** Três números saíram em dobro, por sessões de trabalho paralelas:
+`47_chave_dos_robos_resto` e `47_parceria_guarda_sem_coluna`, `48_consulta_formato` e
+`48_desfazer_no_whatsapp`, `75_arrumacao_quadro` e `75_prazo_anotacao`. Os dois de cada par
+foram aplicados e não dependem um do outro; ficam com o nome que têm, porque já foram
+citados assim em commits e na memória. Antes de criar o próximo, confira o último número
+com `ls banco | tail` depois de puxar a `main`.
+
+**O retrato está velho.** O `estrutura-atual.sql` é de setembro de 2026; tudo dali em diante
+está só nos arquivos numerados. Para refazê-lo, extraia de novo do catálogo do Supabase.
+
 ## Regra para mudanças futuras
 
 1. Toda mudança no banco vira um arquivo novo aqui, com o próximo número (`26_…`, `27_…`).

@@ -192,10 +192,22 @@ Deno.serve(async (req) => {
         u.searchParams.set('dataDisponibilizacaoFim', fim);
         u.searchParams.set('itensPorPagina', '100');
         u.searchParams.set('pagina', String(p));
-        const r = await fetch(u, { headers: { Accept: 'application/json' },
-          signal: AbortSignal.timeout(PRAZO_CHAMADA) });
-        if (!r.ok) throw new Error(`DJEN ${r.status}`);
-        const j = await r.json();
+        /* Antes, a primeira falha do DJEN numa página jogava fora a OAB inteira — inclusive as
+           páginas que já tinham chegado — e a rodada seguinte só vinha meia hora depois. Agora
+           cada página tem três tentativas; se ainda assim não vier, o robô anota o erro e
+           processa o que já recebeu. As que faltaram entram na próxima rodada (a janela cobre
+           vários dias e o hash impede duplicar). */
+        let j: any = null, falhou = '';
+        for (let t = 1; t <= 3 && !j && Date.now() - comecou < PRAZO_RODADA; t++) {
+          try {
+            const r = await fetch(u, { headers: { Accept: 'application/json' },
+              signal: AbortSignal.timeout(PRAZO_CHAMADA) });
+            if (r.ok) j = await r.json();
+            else { falhou = `DJEN ${r.status}`; if (r.status !== 429 && r.status < 500) break; }
+          } catch (e) { falhou = (e as Error).message; }
+          if (!j && t < 3) await new Promise(ok => setTimeout(ok, 1500 * t));
+        }
+        if (!j) { rel.erros.push(`OAB ${o.numero}/${o.uf}, página ${p}: ${falhou} — processei as ${itens.length} já recebidas`); break; }
         const lote = j.items ?? [];
         itens.push(...lote);
         if (lote.length < 100) break;

@@ -21,3 +21,9 @@
 .DS_Store
 *.swp
 *~
+
+# Material do Breno que mora nesta pasta mas não é do sistema (manuais, o pacote .zip da
+# skill). Sem isto, um `git add .` publicaria tudo no repositório público. A pasta skills/
+# em si fica: o texto da skill previdenciário é versionado de propósito.
+/manuais/
+*.zip
