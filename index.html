@@ -2425,6 +2425,8 @@ function detalheDia(){
           ${it.ref ? `<button class="btn" style="font-size:11.6px;padding:4px 9px;white-space:nowrap"
             title="${it.qual==='prazo'?'marcar este prazo como cumprido':'marcar como realizado'} — sai da agenda"
             onclick="riscar('${it.qual}','${it.ref}',this)">Dar baixa</button>` : ''}
+          ${it.ref ? `<button class="btn" style="font-size:11.6px;padding:4px 9px;white-space:nowrap"
+            title="mudar data, hora, caso ou o que for" onclick="editarItem('${it.qual}','${it.ref}')">Editar</button>` : ''}
           <a href="${linkGoogle(it)}" target="_blank" rel="noreferrer">enviar para o Google Agenda</a></div>
       </div>`).join('') : '<p class="quando">Dia livre.</p>'}
   </div>`;
@@ -2503,7 +2505,9 @@ function gradeMes(){
     ['dom','seg','ter','qua','qui','sex','sáb'].map(d=>`<div class="cabdia">${d}</div>`).join('');
   /* Desde 11/2026 cada dia mostra os compromissos escritos (hora e o quê, com a cor do tipo),
      até três; o resto vira "+N". No celular a célula não comporta texto e volta aos pontinhos.
-     A sexta semana só aparece quando o mês precisa dela. */
+     A sexta semana só aparece quando o mês precisa dela.
+     Clicar num compromisso escrito abre a edição (data, hora, caso…), a mesma do botão Editar da
+     Lista: na vista Mês o clique só escolhia o dia, e mudar a data obrigava a trocar de vista. */
   const semanas = Math.ceil((primeiro.getUTCDay() + new Date(Date.UTC(ano, mes + 1, 0)).getUTCDate()) / 7);
   const curto = it => String(it.nome || it.titulo).replace(/^(Prazo|Audiência|Prescrição)\s*[:—-]\s*/,'');
   for (let i = 0; i < semanas * 7; i++) {
@@ -2517,7 +2521,8 @@ function gradeMes(){
         ${fora?'':`onclick="verDia('${iso}')" tabindex="0" onkeydown="if(event.key==='Enter')verDia('${iso}')"`}
         aria-label="${br(iso)}${itens.length ? ', ' + itens.length + ' compromisso' + (itens.length>1?'s':'') : ''}">
       <div class="num">${d.getUTCDate()}</div>
-      <div class="chips">${itens.slice(0,3).map(it=>`<span class="ch ${it.tipo}" title="${esc((it.hora && it.hora!=='00:00' ? it.hora + ' ' : '') + it.titulo)}">${
+      <div class="chips">${itens.slice(0,3).map(it=>`<span class="ch ${it.tipo}" title="${esc((it.hora && it.hora!=='00:00' ? it.hora + ' ' : '') + it.titulo)}${it.ref ? ' — clique para editar' : ''}"${
+        it.ref ? ` style="cursor:pointer" onclick="event.stopPropagation(); CAL.sel='${iso}'; editarItem('${it.qual}','${it.ref}')"` : ''}>${
         it.hora && it.hora!=='00:00' ? `<b>${it.hora}</b> ` : ''}${esc(curto(it))}</span>`).join('')}${
         itens.length>3 ? `<span class="mais">+${itens.length-3} mais</span>` : ''}</div>
       <div class="pontos">${tipos.map(t=>`<span class="pt ${t}"></span>`).join('')}</div>
@@ -3064,7 +3069,8 @@ function pintarMeuDia(){
   const nm = DIASEM[new Date(D+'T12:00:00Z').getUTCDay()];
   const blocoEv = it => `<div class="md-ev ${it.tipo}" title="${esc(it.titulo)}">
       <b>${it.hora}</b> ${it.caso_id ? `<a class="lnk" href="#/caso/${it.caso_id}">${esc(it.nome || it.titulo)}</a>` : esc(it.nome || it.titulo)}
-      ${it.ref ? `<button class="btn" style="font-size:10.6px;padding:1px 6px;margin-left:4px" onclick="riscar('evento','${it.ref}',this)">feito</button>` : ''}</div>`;
+      ${it.ref ? `<button class="btn" style="font-size:10.6px;padding:1px 6px;margin-left:4px" onclick="riscar('evento','${it.ref}',this)">feito</button>
+        <button class="btn" style="font-size:10.6px;padding:1px 6px" onclick="editarItem('${it.qual}','${it.ref}')">editar</button>` : ''}</div>`;
   alvo.innerHTML = `
   <div class="lado" style="grid-template-columns:minmax(0,1fr) minmax(0,1.5fr)">
     <div class="card" style="margin-bottom:0"><h2>Para encaixar</h2>
