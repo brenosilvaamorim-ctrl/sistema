@@ -264,8 +264,18 @@ Deixa o Claude (claude.ai e Claude Desktop) consultar o sistema numa conversa: b
 clientes e casos, ver o caso inteiro, a análise previdenciária, as remunerações do CNIS,
 a análise bancária (`ver_analise_bancaria`: contratos, descontos, pedidos administrativos e
 leituras, para a skill direito-bancario), os prazos e a agenda, a base de normas e abrir os
-PDFs guardados (inclusive os do balde `bancario`, com `documento_id` "banc:<id>"). **Só lê**: nenhuma
-ferramenta grava. Cada consulta fica no histórico (`historico`, entidade `mcp`).
+PDFs guardados (inclusive os do balde `bancario`, com `documento_id` "banc:<id>"). Cada consulta
+fica no histórico (`historico`, entidade `mcp`).
+
+**Precedentes conferidos (dez/2026).** `consultar_precedentes` diz, para os julgados citados
+numa peça, quais o Claude já conferiu no inteiro teor (com o trecho literal, a fonte e a
+situação da tese) e quais ainda precisam de conferência. `registrar_precedente_conferido` é a
+**única ferramenta que grava**: guarda na tabela `precedente` o julgado conferido, nas colunas
+`trecho_conferido`, `conferido_claude_em` e `conferido_claude_fonte` (ver
+`banco/90_precedente_conferido_pelo_claude.sql`, que precisa estar aplicado antes), além da
+`situacao`; nos outros campos só preenche o que estiver vazio. Nunca altera `confirmado` nem
+`verificado_em`: a marca "conferido" da tela Aprender é só do Breno. Assim cada precedente é
+conferido uma vez; depois de 180 dias, o Claude reconfere só se a tese continua em vigor.
 O uso sai da assinatura do Claude, não do crédito da API.
 
 **Instalar:**

@@ -1,9 +1,13 @@
-// CONECTOR DO ESCRITÓRIO PARA O CLAUDE (servidor MCP, só leitura)
+// CONECTOR DO ESCRITÓRIO PARA O CLAUDE (servidor MCP)
 //
 // Deixa o Claude (claude.ai e Claude Desktop, como "conector personalizado") consultar
 // o sistema: buscar clientes e casos, ver o caso inteiro, a análise previdenciária, os
-// prazos, a base de normas, e abrir os PDFs guardados. NADA é gravado: toda ferramenta
-// só lê. Cada chamada fica registrada no histórico (entidade 'mcp').
+// prazos, a base de normas, e abrir os PDFs guardados. Tudo isso só lê.
+// Uma única ferramenta grava: registrar_precedente_conferido, que guarda na tabela
+// `precedente` o julgado que o Claude conferiu no inteiro teor (dez/2026), para que cada
+// precedente seja conferido uma vez só (ver banco/90_precedente_conferido_pelo_claude.sql).
+// Ela nunca mexe em `confirmado` nem em `verificado_em`: essa conferência é do Breno.
+// Cada chamada fica registrada no histórico (entidade 'mcp').
 //
 // Protocolo: MCP por "Streamable HTTP", sem sessão (cada POST é respondido sozinho, em
 // JSON). Escrito à mão para não depender de biblioteca: initialize, tools/list,
@@ -23,14 +27,15 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
 const VERSOES = ['2025-11-25', '2025-06-18', '2025-03-26'];
-const SERVIDOR = { name: 'escritorio-breno-amorim', title: 'Sistema do escritório', version: '1.0.0' };
-const INSTRUCOES = `Sistema do escritório Breno S. Amorim Advocacia (Petrolina/PE). Só leitura.
+const SERVIDOR = { name: 'escritorio-breno-amorim', title: 'Sistema do escritório', version: '1.1.0' };
+const INSTRUCOES = `Sistema do escritório Breno S. Amorim Advocacia (Petrolina/PE). Só lê, salvo o registro de precedentes conferidos.
 Comece por "buscar" (nome do cliente, CPF, título do caso ou número do processo) para achar os ids.
 "ver_caso" traz o caso inteiro: cliente, processos e movimentações, prazos, intimações, fatos, documentos e minutas.
 "ver_analise_previdenciaria" traz os vínculos do CNIS, o tempo, as pendências, as simulações salvas e o que foi lido dos documentos do INSS.
 "ver_analise_bancaria" traz os contratos do Extrato de Empréstimos, os descontos do HISCRE e da conta, a entrevista do cliente, os pedidos administrativos e o que foi lido de contratos e trilhas (use com a skill direito-bancario).
 "abrir_documento" devolve o PDF guardado (CNIS, processo administrativo, PPP, extratos e contratos bancários) para você ler.
-Datas vêm em dd/mm/aaaa. Ao citar documento, diga a página. Este conector não grava nada: o que precisar mudar, oriente o advogado a fazer no sistema.`;
+"consultar_precedentes" diz, antes de qualquer pesquisa, quais julgados citados numa peça já foram conferidos no inteiro teor; "registrar_precedente_conferido" guarda o que você acabou de conferir, para não conferir de novo.
+Datas vêm em dd/mm/aaaa. Ao citar documento, diga a página. Fora o registro de precedentes, este conector não grava nada: o que precisar mudar, oriente o advogado a fazer no sistema.`;
 
 const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 let ESC: string | null = Deno.env.get('MCP_ESCRITORIO_ID') || null;
@@ -50,6 +55,13 @@ const maisDias = (iso: string, n: number) => { const d = new Date(iso + 'T12:00:
 const soDigitos = (s: unknown) => String(s ?? '').replace(/\D/g, '');
 const corta = (s: unknown, n: number) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
 const dinheiro = (v: unknown) => v == null ? '—' : 'R$ ' + Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const normTrib = (s: unknown) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const dataIso = (s: unknown) => { const t = String(s ?? '').trim(); if (!t) return null;
+  const m = t.match(/^(\d{2})\/(\d{2})\/(\d{4})$/); if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0, 10) : null; };
+/* "STJ REsp 1.655.899", sem repetir o tipo quando o número já o traz ("RR-1000-…"). */
+const rotuloPrec = (r: any) => { const n = String(r.numero ?? '').trim(), t = String(r.tipo_recurso ?? '').trim();
+  return [r.tribunal, t && !n.toUpperCase().startsWith(t.toUpperCase()) ? t : '', n].filter(Boolean).join(' '); };
 const uuidOk = (s: unknown) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s ?? ''));
 const like = (s: string) => '%' + s.replace(/[%_,()]/g, ' ').trim() + '%';
 function ok<T>(r: { data: T | null; error: { message: string } | null }): T {
@@ -91,7 +103,7 @@ function faixas(comps: string[]) {
 // ------------------------------------------------------------------ ferramentas
 type Args = Record<string, any>;
 type Conteudo = { type: string; [k: string]: unknown };
-interface Ferramenta { name: string; title: string; description: string; inputSchema: Record<string, unknown>; run: (a: Args) => Promise<string | Conteudo[]> }
+interface Ferramenta { name: string; title: string; description: string; inputSchema: Record<string, unknown>; escreve?: boolean; run: (a: Args) => Promise<string | Conteudo[]> }
 const so = (props: Record<string, unknown>, req: string[] = []) => ({ type: 'object', properties: props, required: req, additionalProperties: false });
 
 const FERRAMENTAS: Ferramenta[] = [
@@ -444,8 +456,97 @@ const FERRAMENTAS: Ferramenta[] = [
       return r.map(n => `- ${n.titulo} · ${n.tipo} ${n.numero || ''} ${n.orgao || ''} · ${br(n.data)} · situação: ${n.situacao || '—'}${n.verificado ? '' : ' · NÃO VERIFICADO'}\n  ${n.tese ? corta(n.tese, 900) : ''}${n.observacao ? '\n  obs.: ' + corta(n.observacao, 300) : ''}${n.link ? '\n  ' + n.link : ''}`).join('\n');
     },
   },
+  {
+    name: 'consultar_precedentes', title: 'Consultar precedentes já conferidos',
+    description: 'Antes de conferir na fonte os julgados citados numa peça, consulte aqui: diz quais já foram conferidos no inteiro teor (quando, onde, com o trecho literal e a situação da tese) e quais ainda precisam de conferência completa. Aceita vários números de uma vez.',
+    inputSchema: so({ numeros: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 40,
+                                 description: 'números dos julgados como aparecem na peça (ex.: "REsp 1.655.899", "RR-1000-12.2019.5.06.0001", "Tema 1.118")' },
+                      tribunal: { type: 'string', description: 'sigla do tribunal, para restringir (ex.: STJ, TST, TRT-6)' } }, ['numeros']),
+    async run({ numeros, tribunal }) {
+      const esc = await escritorio(), hoje = hojeRecife(), trib = tribunal ? normTrib(tribunal) : '';
+      const todos = ok(await db.from('precedente').select('*').eq('escritorio_id', esc).limit(5000)) as any[];
+      const L: string[] = [`Registro de precedentes conferidos · hoje ${br(hoje)}`];
+      for (const n of (Array.isArray(numeros) ? numeros : [numeros]).slice(0, 40)) {
+        const d = soDigitos(n);
+        if (d.length < 3) { L.push('', `${n}: número curto demais para procurar.`); continue; }
+        const achados = todos.filter(r => {
+          const x = soDigitos(r.numero);
+          if (!x) return false;
+          const bate = x === d || (Math.min(x.length, d.length) >= 7 && (x.includes(d) || d.includes(x)));
+          return bate && (!trib || normTrib(r.tribunal) === trib);
+        });
+        if (!achados.length) { L.push('', `${n}: NÃO ESTÁ NO REGISTRO → conferência completa na fonte; depois, grave com registrar_precedente_conferido.`); continue; }
+        for (const r of achados) {
+          const dias = r.conferido_claude_em ? Math.floor((Date.parse(hoje) - Date.parse(String(r.conferido_claude_em).slice(0, 10))) / 864e5) : null;
+          const sit = r.situacao === 'superado' ? 'SUPERADO' : r.situacao === 'duvida' ? 'em dúvida' : r.situacao === 'vigente' ? 'em vigor' : 'não anotada';
+          const conduta = r.situacao === 'superado' ? 'SUPERADO: não cite como entendimento vigente.'
+            : dias == null ? 'O Claude ainda não conferiu o inteiro teor → conferência completa; depois, registrar_precedente_conferido.'
+            : dias > 180 ? `Conferido há ${dias} dias: não releia o inteiro teor; confira só se a tese continua em vigor (superação, cancelamento, modulação) e grave de novo.`
+            : 'Conferido: pode citar sem reler o inteiro teor, usando o trecho abaixo.';
+          L.push('', `${n} → ${rotuloPrec(r)}${r.julgamento ? ' · julgado em ' + br(r.julgamento) : ''}${r.relator ? ' · Rel. ' + r.relator : ''}${r.orgao ? ' · ' + r.orgao : ''}`,
+            `  Situação da tese: ${sit} · Claude: ${dias == null ? 'não conferiu' : 'conferiu em ' + br(r.conferido_claude_em) + (r.conferido_claude_fonte ? ' (' + corta(r.conferido_claude_fonte, 160) + ')' : '')} · Breno: ${r.confirmado ? 'conferido' : 'a conferir'}`,
+            ...(r.tema ? [`  Tema: ${corta(r.tema, 300)}`] : []),
+            ...(r.trecho_conferido ? [`  Trecho conferido no inteiro teor: "${corta(r.trecho_conferido, 1500)}"`]
+              : r.ementa ? [`  Ementa como está na peça (não conferida): ${corta(r.ementa, 600)}`] : []),
+            ...(r.link ? [`  Link: ${r.link}`] : []),
+            `  → ${conduta}`, `  precedente_id ${r.id}`);
+        }
+      }
+      return L.join('\n');
+    },
+  },
+  {
+    name: 'registrar_precedente_conferido', title: 'Registrar precedente conferido no inteiro teor',
+    escreve: true,
+    description: 'Grava no registro do escritório um julgado que você acabou de conferir NO INTEIRO TEOR (não na ementa de terceiros nem na peça), com o trecho literal que sustenta a tese e a fonte. Se o julgado já está no registro, atualiza a conferência e só preenche os campos vazios. Não marca o precedente como conferido pelo Breno: essa marca é só dele.',
+    inputSchema: so({
+      tribunal: { type: 'string', description: 'sigla: STF, STJ, TST, TRT-6, TJPE, TRF-5…' },
+      numero: { type: 'string', description: 'número do processo ou do recurso, como no tribunal' },
+      tipo_recurso: { type: 'string', description: 'REsp, RE, RR, Ag, RMS, AgInt…' },
+      relator: { type: 'string' }, orgao: { type: 'string', description: 'turma, seção, pleno' },
+      julgamento: { type: 'string', description: 'data do julgamento, dd/mm/aaaa' },
+      publicacao: { type: 'string', description: 'data da publicação, dd/mm/aaaa' },
+      tema: { type: 'string', description: 'a tese, numa linha, ou o número do tema repetitivo/repercussão geral' },
+      ementa: { type: 'string', description: 'ementa oficial, se lida na fonte' },
+      trecho_conferido: { type: 'string', description: 'trecho LITERAL do inteiro teor que sustenta a tese, como está no acórdão' },
+      fonte: { type: 'string', description: 'onde foi conferido: base, documento e página (ex.: "JusRatio, inteiro teor, p. 7") ou link' },
+      link: { type: 'string', description: 'link do inteiro teor no tribunal, se houver' },
+      situacao: { type: 'string', enum: ['vigente', 'superado', 'duvida'], description: 'a tese hoje' },
+    }, ['tribunal', 'numero', 'trecho_conferido', 'fonte', 'situacao']),
+    async run(a) {
+      const esc = await escritorio();
+      const d = soDigitos(a.numero), trib = normTrib(a.tribunal);
+      if (d.length < 3 || !trib) return 'Informe tribunal e número do julgado.';
+      if (String(a.trecho_conferido || '').trim().length < 40) return 'O trecho conferido precisa ser o trecho literal do inteiro teor (ao menos uma frase inteira).';
+      if (!['vigente', 'superado', 'duvida'].includes(a.situacao)) return 'situacao deve ser vigente, superado ou duvida.';
+      const jul = dataIso(a.julgamento), pub = dataIso(a.publicacao);
+      if (a.julgamento && !jul) return 'julgamento: use dd/mm/aaaa.';
+      if (a.publicacao && !pub) return 'publicacao: use dd/mm/aaaa.';
+      const cand = ok(await db.from('precedente').select('*').eq('escritorio_id', esc).limit(5000)) as any[];
+      const ja = cand.find(r => normTrib(r.tribunal) === trib && soDigitos(r.numero) === d);
+      const conf = { trecho_conferido: String(a.trecho_conferido).trim(), conferido_claude_em: new Date().toISOString(),
+                     conferido_claude_fonte: corta(a.fonte, 500), situacao: a.situacao };
+      const extras: Record<string, unknown> = { tipo_recurso: a.tipo_recurso, relator: a.relator, orgao: a.orgao, julgamento: jul,
+                                                 publicacao: pub, tema: a.tema, ementa: a.ementa, link: a.link };
+      if (ja) {
+        const up: Record<string, unknown> = { ...conf };
+        for (const [k, v] of Object.entries(extras)) if (v != null && String(v).trim() && !ja[k]) up[k] = typeof v === 'string' ? v.trim() : v;
+        const r = await db.from('precedente').update(up).eq('id', ja.id).eq('escritorio_id', esc);
+        if (r.error) throw new Error(r.error.message);
+        return `Conferência atualizada: ${rotuloPrec(ja)} · situação ${a.situacao} · precedente_id ${ja.id}. A marca "conferido" do Breno ${ja.confirmado ? 'continua como estava (conferido)' : 'continua pendente: só ele a dá, na tela Aprender'}.`;
+      }
+      const novo: Record<string, unknown> = { escritorio_id: esc, tribunal: String(a.tribunal).trim(), numero: String(a.numero).trim(),
+        origem: 'Conferido pelo Claude (conector)', confirmado: false, ...conf };
+      for (const [k, v] of Object.entries(extras)) if (v != null && String(v).trim()) novo[k] = typeof v === 'string' ? v.trim() : v;
+      const r = await db.from('precedente').insert(novo).select('id').limit(1);
+      if (r.error) throw new Error(r.error.message);
+      return `Registrado: ${rotuloPrec(novo)} · situação ${a.situacao} · precedente_id ${(r.data as any[])[0]?.id}. Aparece na tela Aprender como "a conferir" até o Breno marcar.`;
+    },
+  },
 ];
-for (const f of FERRAMENTAS) (f as any).annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+for (const f of FERRAMENTAS) (f as any).annotations = (f as any).escreve
+  ? { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+  : { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 // ------------------------------------------------------------------ protocolo
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, content-type, mcp-protocol-version, mcp-session-id', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' };
@@ -471,7 +572,7 @@ async function atender(m: any): Promise<unknown | null> {
       capabilities: { tools: { listChanged: false } }, serverInfo: SERVIDOR, instructions: INSTRUCOES } };
   }
   if (metodo === 'ping') return { jsonrpc: '2.0', id, result: {} };
-  if (metodo === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: FERRAMENTAS.map(({ run, ...f }) => f) } };
+  if (metodo === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: FERRAMENTAS.map(({ run, escreve, ...f }) => f) } };
   if (metodo === 'tools/call') {
     const nome = m.params?.name, args = m.params?.arguments || {};
     const f = FERRAMENTAS.find(x => x.name === nome);
