@@ -249,6 +249,7 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 .dl-it .ac{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
 .dl-it .ac .btn{font-size:11.4px;padding:3px 8px}
 .dl-it.feito{opacity:.45;text-decoration:line-through}
+.mov-it .mv{display:block;margin-top:1px;font-size:13px}.mov-it .mv.forte{font-weight:600;color:var(--ink)}
 .tipo{display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:6px;vertical-align:1px;background:var(--i3)}
 .tipo.prazo{background:var(--ser)}.tipo.audiencia{background:var(--crit)}.tipo.pericia{background:var(--warn)}
 .tipo.reuniao{background:var(--serie)}.tipo.tarefa{background:var(--taref)}.tipo.prescricao{background:var(--presc)}
@@ -1074,8 +1075,84 @@ window.tirarTribunal = async (sigla) => {
   TRIB.itens = TRIB.itens.filter(x => x.sigla !== sigla); TRIB.aberto = null; pintarTribunais();
 };
 
+/* ------------------------------------------- o que andou nos processos (banco/91)
+   Um item por processo, só com o que o Dicionário marca como relevante. A rotina
+   (juntada, conclusão, expedição, publicação) não vira item: fica contada dentro dele.
+   "Novo" é o que o robô gravou depois do último "Visto" (criado_em), não a data do
+   andamento — o DataJud chega com semanas de atraso, e um despacho de outubro gravado
+   hoje é novidade hoje. Andamento com mais de 120 dias fica de fora: é a primeira
+   sincronização de um processo trazendo o histórico inteiro, não novidade. */
+let INIMOV = null;   // [{ p, rel:[mov], rotina:[mov] }]
+const MOVPESO = { encerramento:0, decisao:1, recurso:2, andamento:3, entrada:4 };
+/* O CNJ grava a audiência e o arquivamento com o nome do complemento ("de Conciliação",
+   "Definitivo"); sozinhos não dizem nada. */
+const MOVNOME = { 245:'Arquivamento provisório', 246:'Arquivamento definitivo', 12740:'Audiência de conciliação',
+  12749:'Audiência de instrução', 849:'Processo reativado', 11384:'Liquidação iniciada' };
+function rotuloMov(m){
+  let t = MOVNOME[m.codigo] || m.descricao || ('Movimento ' + m.codigo);
+  const cp = Array.isArray(m.complementos) ? m.complementos : [];
+  const tipo = cp.find(c => c.descricao === 'tipo_de_audiencia')?.nome;
+  const sit  = cp.find(c => c.descricao === 'situacao_da_audiencia')?.nome;
+  if (m.codigo === 970 && tipo) t = 'Audiência de ' + tipo;
+  if (sit) t += ' ' + sit;
+  return t;
+}
+function montarMov(movs, dic){
+  const D = Object.fromEntries((dic || []).map(d => [d.codigo, d]));
+  const corte30 = new Date(Date.now() - 30*864e5).toISOString();
+  const g = {};
+  for (const m of movs || []) {
+    const p = m.processo; if (!p) continue;
+    if (m.criado_em <= (p.movimento_visto_em || corte30)) continue;
+    const d = D[m.codigo] || {};
+    const x = { ...m, categoria: d.categoria || 'outro' };
+    const it = (g[p.id] ||= { p, rel:[], rotina:[] });
+    (d.relevante ? it.rel : it.rotina).push(x);
+  }
+  const peso = it => Math.min(...it.rel.map(m => MOVPESO[m.categoria] ?? 5));
+  const todos = Object.values(g);
+  for (const it of todos) for (const k of ['rel','rotina']) it[k].sort((a,b) => String(b.data).localeCompare(String(a.data)));
+  INIMOV = { itens: todos.filter(it => it.rel.length)
+               .sort((a,b) => peso(a) - peso(b) || String(b.rel[0].data).localeCompare(String(a.rel[0].data))),
+             soRotina: todos.filter(it => !it.rel.length) };
+}
+function quadroMov(){
+  if (!INIMOV) return '';
+  const { itens, soRotina } = INIMOV;
+  const linha = it => { const p = it.p, m = it.rel[0];
+    const nome = p.caso?.cliente?.nome || p.caso?.titulo || p.numero_formatado || 'Processo sem caso';
+    const href = p.caso_id ? '#/caso/' + p.caso_id : '#/processo/' + p.id;
+    const forte = m.categoria === 'decisao' || m.categoria === 'encerramento' || m.categoria === 'recurso';
+    return `<div class="dl-it mov-it">
+      <span class="h">${br(m.data).slice(0,5)}</span>
+      <span class="t"><a class="lnk" href="${href}"><b>${esc(nome)}</b></a>
+        <span class="mv${forte ? ' forte' : ''}">${esc(rotuloMov(m))}</span>
+        ${it.rel.slice(1, 4).map(o => `<span class="sub">${br(o.data).slice(0,5)} · ${esc(rotuloMov(o))}</span>`).join('')}
+        ${it.rel.length > 4 ? `<span class="sub">e mais ${it.rel.length - 4} relevante(s)</span>` : ''}
+        <span class="sub">${esc(p.tribunal_sigla || '')} ${esc(p.numero_formatado || '')}${it.rotina.length ? ' · e ' + it.rotina.length + ' de rotina' : ''}</span></span>
+      <span class="ac"><button class="btn" onclick="movVisto(['${p.id}'])" title="tira da lista até chegar movimentação nova">Visto</button></span></div>`; };
+  const ids = itens.map(it => it.p.id);
+  return `<h2>O que andou nos processos${itens.length > 1 ? `<button class="btn" style="float:right;font-size:11.4px;padding:3px 8px" onclick="movVisto(${esc(JSON.stringify(ids))})">Visto em todos</button>` : ''}</h2>
+    <p class="nota" style="margin-bottom:6px">${itens.length
+      ? 'Só o que o <a class="lnk" href="#/dicionario">Dicionário</a> marca como relevante, chegado do DataJud desde o último visto. A data é a do andamento; o CNJ costuma entregar com semanas de atraso.'
+      : 'Nada relevante chegou do DataJud desde o último visto.'}</p>
+    <div class="dl">${itens.slice(0, 8).map(linha).join('')}
+      ${itens.length > 8 ? `<details><summary class="sub" style="cursor:pointer;padding:6px 0">ver os outros ${itens.length - 8}</summary>${itens.slice(8).map(linha).join('')}</details>` : ''}
+      ${soRotina.length ? `<p class="sub" style="margin-top:8px">${soRotina.length} outro(s) processo(s) tiveram só rotina (juntada, conclusão, publicação).
+        <a class="lnk" href="#" onclick="event.preventDefault();movVisto(${esc(JSON.stringify(soRotina.map(it => it.p.id)))})">dar visto</a></p>` : ''}
+    </div>`;
+}
+window.movVisto = async (ids) => {
+  const { error } = await sb.from('processo').update({ movimento_visto_em: new Date().toISOString() }).in('id', ids);
+  if (error) return alert('Não foi possível: ' + error.message);
+  const fora = new Set(ids);
+  INIMOV.itens = INIMOV.itens.filter(it => !fora.has(it.p.id));
+  INIMOV.soRotina = INIMOV.soRotina.filter(it => !fora.has(it.p.id));
+  const el = document.getElementById('inimov'); if (el) el.innerHTML = quadroMov();
+};
+
 let INIPLANO = null;
-const DIASEM = ['domingo','segunda','terça','quarta','quinta','sexta','sábado'];
+const DIASEM =['domingo','segunda','terça','quarta','quinta','sexta','sábado'];
 function quadroPlano(h){
   const P = INIPLANO;
   if (!P) return `<h2>A semana</h2>
@@ -1143,7 +1220,7 @@ async function telaInicio(){
      inválida, a consulta falhava calada e "O mês no dinheiro" aparecia zerado. */
   const mesSeg = (() => { const d = new Date(h.slice(0,7)+'-01T12:00:00Z'); d.setUTCMonth(d.getUTCMonth()+1); return d.toISOString().slice(0,10); })();
   const ini6 = (() => { const d = new Date(h.slice(0,7)+'-01T12:00:00Z'); d.setUTCMonth(d.getUTCMonth()-5); return d.toISOString().slice(0,10); })();
-  const [pz, ev, itm, lc, cs, asn, pla, urg, lds, crt, tpr, tco, tnm, rec] = await Promise.all([
+  const [pz, ev, itm, lc, cs, asn, pla, urg, lds, crt, tpr, tco, tnm, rec, mov, dic] = await Promise.all([
     sb.from('prazo').select('id,descricao,data_fatal,situacao,regime,data_inicio,caso:caso_id(id,titulo)')
       .in('situacao',['sugerido','confirmado']).order('data_fatal'),
     sb.from('evento').select('id,titulo,tipo,inicio,local,link_sala,situacao,caso:caso_id(id,titulo),cliente:cliente_id(nome)')
@@ -1171,8 +1248,17 @@ async function telaInicio(){
        Quem não enxerga o financeiro recebe erro ou nada, e o gráfico simplesmente não aparece. */
     sb.from('lancamento').select('valor,pagamento').eq('tipo','entrada').eq('situacao','pago')
       .gte('pagamento', ini6).lt('pagamento', mesSeg),
+    /* O que andou (banco/91). Antes da coluna movimento_visto_em existir a consulta falha
+       e o quadro só não aparece. */
+    sb.from('movimentacao')
+      .select('id,data,codigo,descricao,complementos,criado_em,processo:processo_id(id,caso_id,numero_formatado,tribunal_sigla,movimento_visto_em,caso:caso_id(titulo,cliente:cliente_id(nome)))')
+      .gte('criado_em', new Date(Date.now() - 60*864e5).toISOString())
+      .gte('data', new Date(Date.now() - 120*864e5).toISOString())
+      .order('criado_em', { ascending:false }).limit(3000),
+    sb.from('movimento_dicionario').select('codigo,relevante,categoria'),
   ]);
   if (pz.error) return erro(pz.error.message);
+  if (mov.error || dic.error) INIMOV = null; else montarMov(mov.data, dic.data);
   if (tco.error) TRIB = null; else montarTribunais(tpr.data, tco.data, tnm.data);
   /* Se a tabela ainda não existir (banco/62 não rodado), o quadro só não aparece. */
   INIPLANO = pla.error ? undefined : ((pla.data||[])[0] || null);
@@ -1328,6 +1414,7 @@ async function telaInicio(){
           ${at('Casos abertos', abertos, '#/casos')}
           </div>
         </div></div>
+      ${INIMOV ? `<div class="card" id="inimov">${quadroMov()}</div>` : ''}
       ${TRIB ? `<div class="card" id="initrib">${quadroTribunais()}</div>` : ''}
       ${REC && REC.length ? `<div class="card"><h2>Entradas recebidas <a class="lnk" href="#/financeiro" style="float:right;font-size:12px;font-weight:500">financeiro</a></h2>
         <div style="padding:0 18px 14px">${graficoRec()}</div></div>` : ''}
