@@ -1203,7 +1203,7 @@ window.iniGravar = async (k, modo) => {
   if (k === 'novo') {
     document.getElementById('ininovo').innerHTML = `<div class="card"><h2>Novo prazo</h2>
       <p class="nota"><b style="color:var(--good)">Marcado:</b> ${esc(campos.descricao)}, vence em <b>${br(campos.data_fatal)}</b>.
-        Já está na Agenda${campos.caso_id ? ' e no caso' : ''}${campos.processo_id ? ' e no processo' : ''}; no Google, em até 15 minutos.
+        Já está ${['na Agenda', campos.caso_id && 'no caso', campos.processo_id && 'no processo'].filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' e $1')}; no Google, em até 15 minutos.
         <button class="btn" style="margin-left:6px" onclick="document.getElementById('ininovo').innerHTML='';iniNovoPrazo()">Marcar outro</button></p></div>`;
     return;
   }
