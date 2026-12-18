@@ -3203,7 +3203,7 @@ async function telaAgenda(){
     caso_id:p.caso_id||null, caso_nome:p.caso?.titulo||null,
     cliente_id:p.caso?.cliente?.id||null, cliente_nome:p.caso?.cliente?.nome||null,
     titulo:`Prazo (fatal ${br(p.data_fatal).slice(0,5)}): ${p.descricao}${p.caso?.titulo ? ' — '+p.caso.titulo : ''}`, nome:p.descricao, critico:p.intimacao?.critico || null,
-    detalhe:`Cumprir até ${br(diaDeCumprir(p.data_fatal))}; data fatal ${br(p.data_fatal)}.\n${p.dias||''} dias úteis · situação: ${p.situacao}\n${p.intimacao?.numero_formatado||''}${p.anotacao ? '\nAnotação: ' + p.anotacao : ''}`,
+    detalhe:`Cumprir até ${br(diaDeCumprir(p.data_fatal))}; data fatal ${br(p.data_fatal)}.\n${p.dias ? p.dias + ' dias úteis · ' : ''}situação: ${p.situacao}\n${p.intimacao?.numero_formatado||''}${p.anotacao ? '\nAnotação: ' + p.anotacao : ''}`,
     local:p.intimacao?.orgao||'' });
   for (const e of (ev.data||[])) AGE.push({
     id:'evento-'+e.id, ref:e.id, qual:'evento', tipo:e.tipo, data:String(e.inicio).slice(0,10), hora:String(e.inicio).slice(11,16),

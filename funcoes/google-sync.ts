@@ -90,7 +90,7 @@ function montarItens(pz: any[], ev: any[], cs: any[], fer: Set<string>) {
       titulo: `Prazo (fatal ${BR(fatal).slice(0, 5)}): ${p.descricao}${p.caso?.titulo ? ' — ' + p.caso.titulo : ''}`,
       local: p.intimacao?.orgao || '',
       detalhe: [`Cumprir hoje: a data fatal é ${BR(fatal)}.`,
-                `${p.dias || ''} dias úteis · situação: ${p.situacao}`,
+                `${p.dias ? p.dias + ' dias úteis · ' : ''}situação: ${p.situacao}`,
                 numero, p.providencia || '',
                 p.anotacao ? 'Anotação: ' + p.anotacao : ''].filter(Boolean).join('\n'),
     });
