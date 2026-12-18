@@ -15,7 +15,7 @@ import { createClient } from 'jsr:@supabase/supabase-js@2';
 const TZ = 'America/Sao_Paulo';
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, content-type, apikey',
+  'Access-Control-Allow-Headers': 'authorization, content-type, apikey, x-chave-robo',
   'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
 };
 const json = (o: unknown, s = 200) =>
@@ -242,8 +242,18 @@ Deno.serve(async (req) => {
   const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 
   const t = new URL(req.url).searchParams.get('t');
+  /* A chave dos robôs (banco/92): o agendador do banco chama a cada 15 minutos com ela no
+     cabeçalho, como chama o aviso-prazos. Antes não havia esse caminho nem agendamento, e a
+     agenda só ia para o Google quando alguém apertava "Sincronizar agora" — de 24/08 a 18/12
+     de 2026 não foi nada. Sincroniza as contas ativas do escritório dono da chave; o filtro
+     de quem ainda é da equipe continua dentro de sincronizar(). */
+  const chave = (new URL(req.url).searchParams.get('chave') ?? req.headers.get('x-chave-robo') ?? '').trim();
   let contas: any[] = [];
-  if (t && t.length >= 16) {
+  if (chave.length >= 16) {
+    const { data: esc } = await db.from('escritorio').select('id').eq('robo_token', chave).maybeSingle();
+    if (!esc) return json({ erro: 'chave inválida' }, 403);
+    contas = (await db.from('google_conta').select('*').eq('escritorio_id', esc.id).eq('ativo', true).not('refresh_token', 'is', null)).data || [];
+  } else if (t && t.length >= 16) {
     const { data: esc } = await db.from('escritorio').select('id').eq('agenda_token', t).maybeSingle();
     if (!esc) return json({ erro: 'token inválido' }, 403);
     contas = (await db.from('google_conta').select('*').eq('escritorio_id', esc.id).eq('ativo', true).not('refresh_token', 'is', null)).data || [];

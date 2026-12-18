@@ -74,6 +74,11 @@ primeiro escritório da tabela). `google-sync` lê prazos, eventos e prescriçõ
 da conta, e pula a conta cujo dono saiu da equipe ou foi desativado — pela chave de serviço, sem
 esse filtro, qualquer Google conectado (família, parceira) recebia a agenda inteira.
 
+**`google-sync`, desde 18/12/2026:** aceita também a chave dos robôs (`x-chave-robo`, conferida
+contra `escritorio.robo_token`) e sincroniza as contas ativas desse escritório. É com ela que o
+agendador do banco a chama a cada 15 minutos (banco/92). Antes não havia agendamento, e a agenda
+só ia para o Google no botão "Sincronizar agora".
+
 **`whatsapp-bot`, desde 03/12/2026:** o `funcoes/whatsapp-bot.ts` do repositório era a versão de
 setembro; a que estava no Supabase era a de 05/11 (vigia do lead parado, medição do clique do
 anúncio, transcrição de áudio), mantida numa pasta de trabalho fora do Git. A de novembro é a que
