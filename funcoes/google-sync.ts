@@ -63,7 +63,8 @@ function montarItens(pz: any[], ev: any[], cs: any[]) {
     titulo: `Prazo: ${p.descricao}${p.caso?.titulo ? ' — ' + p.caso.titulo : ''}`,
     local: p.intimacao?.orgao || '',
     detalhe: [`${p.dias || ''} dias úteis · situação: ${p.situacao}`,
-              p.intimacao?.numero_formatado || '', p.providencia || ''].filter(Boolean).join('\n'),
+              p.intimacao?.numero_formatado || '', p.providencia || '',
+              p.anotacao ? 'Anotação: ' + p.anotacao : ''].filter(Boolean).join('\n'),
   });
   for (const e of ev) itens.push({
     qual: 'evento', ref: e.id, dia: SO_DATA(e.inicio),
@@ -117,7 +118,7 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
     throw new Error('Esta conta do Google não pertence a ninguém ativo da equipe; nada foi sincronizado.');
 
   const [pz, ev, cs, lk] = await Promise.all([
-    db.from('prazo').select('id, descricao, providencia, data_fatal, dias, situacao, caso:caso_id(titulo), intimacao:intimacao_id(numero_formatado, orgao)')
+    db.from('prazo').select('id, descricao, providencia, anotacao, data_fatal, dias, situacao, caso:caso_id(titulo), intimacao:intimacao_id(numero_formatado, orgao)')
       .eq('escritorio_id', esc).in('situacao', ['sugerido', 'confirmado']),
     db.from('evento').select('id, tipo, titulo, descricao, inicio, fim, dia_inteiro, local, link_sala, origem, cliente:cliente_id(nome), caso:caso_id(titulo)')
       .eq('escritorio_id', esc).not('situacao', 'in', '("concluida","cancelada")'),

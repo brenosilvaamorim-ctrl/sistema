@@ -276,6 +276,12 @@ textarea{width:100%;resize:vertical;line-height:1.45}
 .critico-bloco .tit{font:400 18px/1.3 var(--disp);color:var(--crit);margin-bottom:6px}
 .critico-bloco .it{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;padding:8px 0;border-top:1px solid color-mix(in srgb,var(--crit) 25%,transparent);font-size:13.6px}
 .critico-bloco .it:first-of-type{border-top:0}
+.ini-trat{margin:2px 0 10px;padding:12px 14px;background:var(--s0);border:1px solid var(--ln);border-radius:10px;font-size:13px}
+.critico-bloco .ini-trat{background:var(--s1)}
+.ini-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px 12px}
+.ini-c{display:flex;flex-direction:column;gap:3px}.ini-c.larga{grid-column:1/-1}.ini-c .sub{margin:0}
+.ini-q{font-size:12.8px;line-height:1.5;background:var(--s1);border:1px solid var(--ln);border-radius:8px;padding:8px 10px;margin-bottom:10px;max-height:180px;overflow:auto;white-space:pre-wrap}
+.ini-b{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:10px}
 .pzrow.critica{box-shadow:inset 4px 0 0 var(--crit);background:color-mix(in srgb,var(--crit) 6%,transparent)}.pzrow:hover{background:var(--s0)}.pzrow.sel{background:var(--s0);box-shadow:inset 3px 0 0 var(--ink)}
 #pzdet .ficha{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
@@ -1075,6 +1081,155 @@ window.tirarTribunal = async (sigla) => {
   TRIB.itens = TRIB.itens.filter(x => x.sigla !== sigla); TRIB.aberto = null; pintarTribunais();
 };
 
+/* ------------------------------------------------ tratar no próprio Início (18/12/2026)
+   Pedido do Breno: tratar o prazo e o ato crítico sem ir à tela de Prazos, e marcar um prazo
+   novo com anotação livre dali mesmo. O "Tratar" abre, embaixo da linha, o mesmo que a tela
+   de Prazos pede para confirmar — do que se trata, vencimento, caso e processo — mais a
+   anotação, o trecho lido e o link do PJe. O que foi tratado sai da tela na hora, sem
+   recarregar o Início. Prazo com caso e processo aparece sozinho na Agenda, no caso, no
+   processo e (banco/92) no Google; a anotação vai também para a linha do tempo do caso. */
+const INIPZCAMPOS = 'id,descricao,providencia,data_fatal,situacao,trecho_origem,processo_id,caso_id,anotacao,intimacao_id,'
+  + 'intimacao:intimacao_id(numero_formatado,tribunal_sigla,orgao,link_pje,critico)';
+let INITRAT = {};   // k → { p, it } do que está aberto para tratar
+function iniArrumaCrit(){
+  const b = document.querySelector('.critico-bloco'); if (!b) return;
+  const n = b.querySelectorAll('.it').length;
+  if (!n) return b.remove();
+  b.querySelector('.tit').textContent = '▲ ' + (n === 1 ? 'Ato crítico publicado — não pode passar' : n + ' atos críticos publicados — não podem passar');
+}
+const iniTira = sel => document.querySelectorAll(sel).forEach(el => {
+  if (el.nextElementSibling?.classList.contains('ini-trat')) el.nextElementSibling.remove();
+  el.remove();
+});
+window.iniSome = id => { iniTira(`[data-pz="${id}"]`); iniArrumaCrit(); };
+const iniSomeInt = id => { if (id) { iniTira(`[data-int="${id}"]`); iniArrumaCrit(); } };
+
+window.iniTratar = async (pzId, intId, btn) => {
+  const linha = btn.closest('.dl-it, .it');
+  if (linha.nextElementSibling?.classList.contains('ini-trat')) return linha.nextElementSibling.remove();
+  const cx = document.createElement('div'); cx.className = 'ini-trat';
+  cx.innerHTML = '<span class="sub" style="margin:0">abrindo…</span>';
+  linha.after(cx);
+  const [pz, it] = await Promise.all([
+    pzId ? sb.from('prazo').select(INIPZCAMPOS).eq('id', pzId).single() : null,
+    intId ? sb.from('intimacao').select('id,texto,link_pje,numero_formatado,tribunal_sigla,orgao,critico,caso_id,processo_id,data_disponibilizacao').eq('id', intId).single() : null,
+    carregarPzListas(),
+  ]);
+  const e = pz?.error || it?.error;
+  if (e) { cx.innerHTML = `<span class="sub" style="margin:0;color:var(--crit)">Não abriu: ${esc(e.message)}</span>`; return; }
+  cx.innerHTML = htmlTratarIni(pz?.data || null, it?.data || null);
+  document.getElementById('pz-desc-' + (pzId || 'i' + intId))?.focus();
+};
+window.iniNovoPrazo = async () => {
+  const alvo = document.getElementById('ininovo'); if (!alvo) return;
+  if (alvo.innerHTML) { alvo.innerHTML = ''; return; }
+  alvo.innerHTML = '<div class="card"><h2>Novo prazo</h2><p class="nota">abrindo…</p></div>';
+  await carregarPzListas();
+  alvo.innerHTML = `<div class="card"><h2>Novo prazo</h2>
+    <p class="nota">Vai para a Agenda, para o caso e para o processo escolhidos, e para o Google em até 15 minutos.
+      A anotação fica no prazo e entra também na linha do tempo do caso.</p>
+    <div style="padding:0 18px 16px">${htmlTratarIni(null, null)}</div></div>`;
+  document.getElementById('pz-desc-novo')?.focus();
+};
+function htmlTratarIni(p, it){
+  const k = p ? p.id : it ? 'i' + it.id : 'novo';
+  INITRAT[k] = { p, it };
+  const link = p?.intimacao?.link_pje || it?.link_pje;
+  const crit = p?.intimacao?.critico || it?.critico;
+  const texto = p?.trecho_origem || (it?.texto ? it.texto.slice(0, 1500) + (it.texto.length > 1500 ? '…' : '') : '');
+  const casoId = p?.caso_id || it?.caso_id || null, procId = p?.processo_id || it?.processo_id || null;
+  const desc = p?.descricao || (crit ? (ATOCRIT[crit] || crit) + ' — prazo para reagir' : '');
+  const campo = (rot, html, larga) => `<label class="ini-c${larga ? ' larga' : ''}"><span class="sub">${rot}</span>${html}</label>`;
+  const modo = !p ? 'novo' : p.situacao === 'sugerido' ? 'confirmar' : 'guardar';
+  const intId = p?.intimacao_id || it?.id || null;
+  return `${crit ? `<p class="sub" style="margin:0 0 6px;color:var(--crit)"><b>▲ ${esc(ATOCRIT[crit] || crit)}.</b> Leia a publicação e confira o prazo no PJe antes de confirmar.</p>` : ''}
+    ${texto ? `<div class="sub" style="margin:0 0 4px">${p?.trecho_origem ? 'Trecho lido da intimação' : 'Publicação de ' + br(it.data_disponibilizacao)}</div>
+      <div class="ini-q">${esc(texto)}</div>` : ''}
+    <div class="ini-g">
+      ${campo('Do que se trata — é o que vai aparecer na agenda', `<input id="pz-desc-${k}" value="${esc(desc)}" placeholder="Ex.: contrarrazões ao recurso ordinário da reclamada">`, true)}
+      ${campo('O que precisa ser feito', `<input id="pz-prov-${k}" value="${esc(p?.providencia || '')}" placeholder="protocolar a peça, juntar documento, comparecer…">`, true)}
+      ${campo('Vence em', `<input id="pz-data-${k}" type="date" value="${p?.data_fatal || ''}">`)}
+      ${campo('Caso', `<select id="pz-caso-${k}" onchange="trocarCasoPz('${k}')"><option value="">— sem caso —</option>
+        ${PZCASOS.map(c => `<option value="${c.id}" ${casoId === c.id ? 'selected' : ''}>${esc(rotuloCaso(c))}</option>`).join('')}</select>`)}
+      ${campo('Processo', `<select id="pz-proc-${k}" onchange="trocarProcPz('${k}')">${opcoesProcesso(casoId, procId)}</select>`)}
+      ${campo('Anotações', `<textarea id="pz-anot-${k}" rows="2" placeholder="o que a decisão disse, o que ficou combinado, o que conferir…">${esc(p?.anotacao || '')}</textarea>`, true)}
+    </div>
+    <div class="ini-b">
+      ${modo === 'novo'
+        ? `<button class="btn ok" onclick="iniGravar('${k}','novo')">${it ? 'Lançar o prazo' : 'Marcar o prazo'}</button>
+           ${it ? `<button class="btn" onclick="iniSemProv('${it.id}',this)">Sem providência</button>` : `<button class="btn" onclick="iniNovoPrazo()">Cancelar</button>`}`
+        : modo === 'confirmar'
+        ? `<button class="btn ok" onclick="iniGravar('${k}','confirmar')">Confirmar o prazo</button>
+           <button class="btn" onclick="iniNaoPrazo('${k}',this)">Não é prazo</button>`
+        : `<button class="btn ok" onclick="iniGravar('${k}','guardar')">Guardar</button>
+           <button class="btn" onclick="riscar('prazo','${k}',this)">Dar baixa — protocolei</button>`}
+      ${link ? `<a class="btn" href="${esc(link)}" target="_blank" rel="noreferrer" style="text-decoration:none">Abrir no PJe ↗</a>` : ''}
+      <span class="sub" id="pz-st-${k}" style="margin:0"></span>
+    </div>`;
+}
+/* Anotação nova vai para a linha do tempo do caso: é lá que se lê a história do cliente. */
+async function iniAnotarCaso(casoId, descricao, data, anotacao, antes){
+  if (!casoId || !anotacao || anotacao === antes) return;
+  await sb.from('interacao').insert({ escritorio_id: await escId(), caso_id: casoId, tipo: 'anotação',
+    descricao: 'Prazo — ' + descricao + ' (vence ' + br(data) + '): ' + anotacao });
+}
+window.iniGravar = async (k, modo) => {
+  const st = document.getElementById('pz-st-' + k);
+  const val = n => (document.getElementById('pz-' + n + '-' + k)?.value || '').trim() || null;
+  const { p, it } = INITRAT[k] || {};
+  const campos = { descricao: val('desc'), providencia: val('prov'), data_fatal: val('data'),
+                   caso_id: val('caso'), processo_id: val('proc'), anotacao: val('anot') };
+  if (!campos.descricao) { st.style.color = 'var(--crit)'; return st.textContent = 'escreva do que se trata'; }
+  if (!campos.data_fatal) { st.style.color = 'var(--crit)'; return st.textContent = 'a data de vencimento é obrigatória'; }
+  /* Escolheu o processo mas não o caso? O caso do processo entra junto. */
+  if (!campos.caso_id && campos.processo_id) campos.caso_id = PZPROCS.find(x => x.id === campos.processo_id)?.caso_id || null;
+  st.style.color = 'var(--i3)'; st.textContent = 'gravando…';
+  const agora = new Date().toISOString();
+  let error, id = p?.id;
+  if (modo === 'novo') {
+    const r = await sb.from('prazo').insert({ ...campos, escritorio_id: await escId(), intimacao_id: it?.id || null,
+      origem: 'manual', situacao: 'confirmado', confirmado_em: agora, fatal: true }).select('id').single();
+    error = r.error; id = r.data?.id;
+  } else {
+    ({ error } = await sb.from('prazo').update({ ...campos,
+      ...(campos.data_fatal !== p.data_fatal ? { origem: 'manual' } : {}),
+      ...(modo === 'confirmar' ? { situacao: 'confirmado', confirmado_em: agora } : {}) }).eq('id', p.id));
+  }
+  if (error) { st.style.color = 'var(--crit)'; return st.textContent = 'erro: ' + error.message; }
+  const intId = p?.intimacao_id || it?.id || null;
+  if (intId && modo !== 'guardar')
+    await sb.from('intimacao').update({ situacao: 'confirmada', lida_em: agora }).eq('id', intId);
+  await iniAnotarCaso(campos.caso_id, campos.descricao, campos.data_fatal, campos.anotacao, p?.anotacao || null);
+  if (k === 'novo') {
+    document.getElementById('ininovo').innerHTML = `<div class="card"><h2>Novo prazo</h2>
+      <p class="nota"><b style="color:var(--good)">Marcado:</b> ${esc(campos.descricao)}, vence em <b>${br(campos.data_fatal)}</b>.
+        Já está na Agenda${campos.caso_id ? ' e no caso' : ''}${campos.processo_id ? ' e no processo' : ''}; no Google, em até 15 minutos.
+        <button class="btn" style="margin-left:6px" onclick="document.getElementById('ininovo').innerHTML='';iniNovoPrazo()">Marcar outro</button></p></div>`;
+    return;
+  }
+  /* Conferido, o ato crítico sai do alto. Na lista do dia, a linha fica, com o nome novo. */
+  iniSomeInt(intId);
+  document.querySelectorAll(`[data-pz="${id}"]`).forEach(el => {
+    const b = el.querySelector('.t b'); if (b) b.textContent = campos.descricao;
+    if (el.nextElementSibling?.classList.contains('ini-trat')) el.nextElementSibling.remove();
+  });
+  delete INITRAT[k];
+};
+window.iniNaoPrazo = async (k, btn) => {
+  if (!confirm('Marcar como "não é prazo"? Ele sai do painel.')) return;
+  btn.disabled = true;
+  const { p } = INITRAT[k] || {};
+  const { error } = await sb.from('prazo').update({ situacao: 'cancelado' }).eq('id', k);
+  if (error) { btn.disabled = false; return alert('Não foi possível: ' + error.message); }
+  iniSome(k); iniSomeInt(p?.intimacao_id);
+};
+window.iniSemProv = async (intId, btn) => {
+  btn.disabled = true;
+  const { error } = await sb.from('intimacao').update({ situacao: 'sem_providencia', lida_em: new Date().toISOString() }).eq('id', intId);
+  if (error) { btn.disabled = false; return alert('Não foi possível: ' + error.message); }
+  iniSomeInt(intId);
+};
+
 /* ------------------------------------------- o que andou nos processos (banco/91)
    Um item por processo, só com o que o Dicionário marca como relevante. A rotina
    (juntada, conclusão, expedição, publicação) não vira item: fica contada dentro dele.
@@ -1286,10 +1441,13 @@ async function telaInicio(){
   const sai   = LC.filter(x=>x.tipo==='saida').reduce((a,b)=>a+Number(b.valor||0),0);
 
   const protocolos = PZ.filter(p => p.regime === 'protocolo');
-  /* Ato crítico fica no topo até ser tratado: prazo cumprido ou descartado, ou a publicação
-     baixada. Enquanto isso, nada no Início vem antes dele. */
+  /* Ato crítico fica no topo até ser tratado. Tratar é conferir: prazo confirmado (já está
+     na agenda com a data certa), cumprido ou descartado, ou a publicação baixada. Até 12/2026
+     só saía com o prazo cumprido — conferido no PJe e confirmado, ele continuava gritando no
+     topo até o protocolo, e o Breno via como "tratei e não sumiu". */
   const CRIT = (crt.error ? [] : (crt.data||[])).filter(i =>
-    !['sem_providencia','cumprida'].includes(i.situacao) && !(i.prazo||[]).some(p => ['cumprido','cancelado'].includes(p.situacao)));
+    !['sem_providencia','cumprida','confirmada'].includes(i.situacao)
+    && !(i.prazo||[]).some(p => ['confirmado','cumprido','cancelado'].includes(p.situacao)));
   const URGS = urg.error ? [] : (urg.data||[]).sort((a,b) => (a.urgencia==='critica'?0:1) - (b.urgencia==='critica'?0:1));
   const leadsHoje = lds.error ? 0 : (lds.data||[]).length;
   /* "Hoje" é o que tem dia marcado para hoje, mais o que venceu na última semana — esse ainda
@@ -1300,11 +1458,11 @@ async function telaInicio(){
     ...evHoje.map(e => ({ h:String(e.inicio).slice(11,16), q:'evento', id:e.id, t:e.tipo, nome:e.titulo,
         caso:e.caso, nota:[(TIPOLINHA[e.tipo]||[e.tipo])[0], e.cliente?.nome, e.local].filter(Boolean).map(esc).join(' · '), sala:e.link_sala })),
   ].sort((a,b) => (a.h||'00').localeCompare(b.h||'00'));
-  const linhaHoje = i => `<div class="dl-it">
+  const linhaHoje = i => `<div class="dl-it"${i.q === 'prazo' ? ` data-pz="${i.id}"` : ''}>
       <span class="h">${i.h && i.h !== '00:00' ? i.h : ''}</span>
       <span class="t"><span class="tipo ${i.t}"></span>${i.caso ? `<a class="lnk" href="#/caso/${i.caso.id}"><b>${esc(i.nome)}</b></a>` : `<b>${esc(i.nome)}</b>`}
         <span class="sub">${i.nota}${i.caso && i.t !== 'audiencia' ? ' · ' + esc(i.caso.titulo) : ''}</span></span>
-      <span class="ac">${i.sala ? botaoSala(i.sala) : ''}<button class="btn ok" onclick="riscar('${i.q}','${i.id}',this)">Dar baixa</button></span></div>`;
+      <span class="ac">${i.sala ? botaoSala(i.sala) : ''}${i.q === 'prazo' ? `<button class="btn" onclick="iniTratar('${i.id}',null,this)">Tratar</button>` : ''}<button class="btn ok" onclick="riscar('${i.q}','${i.id}',this)">Dar baixa</button></span></div>`;
   const proxSete = [
     ...pr7.map(p => ({ d:p.data_fatal, h:'', q:'prazo', id:p.id, t:'prazo', nome:p.descricao, caso:p.caso, nota:'prazo' })),
     ...ev7.map(e => ({ d:dia(e), h:String(e.inicio).slice(11,16), q:'evento', id:e.id, t:e.tipo, nome:e.titulo, caso:e.caso,
@@ -1367,6 +1525,7 @@ async function telaInicio(){
       <p class="meta">Bom dia, ${esc((ESC_NOME||'').split(' ')[0] || 'Breno')}. ${resumoDia.length ? 'Hoje: ' + resumoDia.join(', ') + '.' : 'Nada marcado para hoje.'}
         ${vencidos.length ? ` <a class="lnk" href="#/prazos" style="color:var(--crit)">${vencidos.length} prazo${vencidos.length>1?'s':''} vencido${vencidos.length>1?'s':''} em aberto</a>.` : ''}</p></div>
     <div class="acoesc">
+      <button class="btn ok" onclick="iniNovoPrazo()">Novo prazo</button>
       <a class="btn ok" style="text-decoration:none" href="#/captacao">Novo atendimento</a>
       <a class="btn" style="text-decoration:none" href="#/agenda">Agenda</a>
       <a class="btn" style="text-decoration:none" href="#/financeiro">Financeiro</a>
@@ -1381,16 +1540,17 @@ async function telaInicio(){
     ${kpi(aud7.length, 'Audiências na semana', '#/agenda', 'mart', 'var(--presc)')}
     ${recMes !== null ? kpi(recMes >= 1e4 ? 'R$ ' + (recMes/1000).toLocaleString('pt-BR',{maximumFractionDigits:1}) + ' mil' : rs(recMes), 'Recebido em ' + ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'][+mes.slice(5)-1], '#/financeiro', null) : ''}
   </div>
+  <div id="ininovo"></div>
   ${CRIT.length ? `<div class="critico-bloco">
     <div class="tit">▲ ${CRIT.length === 1 ? 'Ato crítico publicado — não pode passar' : CRIT.length + ' atos críticos publicados — não podem passar'}</div>
     ${CRIT.map(i => { const pz = (i.prazo||[]).filter(p => ['sugerido','confirmado'].includes(p.situacao)).sort((a,b)=>a.data_fatal.localeCompare(b.data_fatal))[0];
-      return `<div class="it">${pillCrit(i.critico)}
+      return `<div class="it" data-int="${i.id}"${pz ? ` data-pz="${pz.id}"` : ''}>${pillCrit(i.critico)}
         <span style="flex:1;min-width:220px">${i.caso_id ? `<a class="lnk" href="#/caso/${i.caso_id}"><b>${esc(i.caso?.titulo || '')}</b></a>` : `<b>${esc(i.numero_formatado || 'processo não cadastrado')}</b>`}
           <span class="sub">publicada em ${br(i.data_disponibilizacao)} · ${esc(i.tribunal_sigla || '')} ${esc(i.numero_formatado || '')}</span></span>
         <span>${pz ? `<b style="color:var(--crit)">prazo ${dias(pz.data_fatal) < 0 ? 'venceu em' : 'até'} ${br(pz.data_fatal)}</b>
             <span class="sub">${dias(pz.data_fatal) < 0 ? 'há ' + humano(-dias(pz.data_fatal)) : dias(pz.data_fatal) === 0 ? 'hoje' : 'em ' + humano(dias(pz.data_fatal))}${pz.situacao === 'sugerido' ? ' · a conferir' : ''}</span>`
           : '<b style="color:var(--crit)">sem prazo lançado — confira já</b>'}</span>
-        <a class="btn" style="text-decoration:none;border-color:var(--crit);color:var(--crit)" href="#/prazos">Tratar</a></div>`; }).join('')}
+        <button class="btn" style="border-color:var(--crit);color:var(--crit)" onclick="iniTratar(${pz ? `'${pz.id}'` : 'null'},'${i.id}',this)">Tratar</button></div>`; }).join('')}
   </div>` : ''}
   <div class="lado">
     <div>
@@ -1870,7 +2030,7 @@ async function telaProcesso(id){
     sb.from('processo_painel').select('*').eq('id', id).single(),
     sb.from('movimentacao_traduzida').select('*').eq('processo_id', id).order('data', { ascending:false }),
     sb.from('intimacao').select('id,data_disponibilizacao,tipo_comunicacao,texto,link_pje').eq('processo_id', id).order('data_disponibilizacao', { ascending:false }),
-    sb.from('prazo').select('id,descricao,data_fatal,situacao,dias').eq('processo_id', id).order('data_fatal', { ascending:false }),
+    sb.from('prazo').select('id,descricao,data_fatal,situacao,dias,anotacao').eq('processo_id', id).order('data_fatal', { ascending:false }),
     sb.from('evento').select('id,tipo,titulo,inicio,local').eq('processo_id', id).order('inicio', { ascending:false }),
   ]);
   if(e1) return erro(e1.message);
@@ -1881,7 +2041,7 @@ async function telaProcesso(id){
   for (const i of (it.data||[])) itens.push({ data:i.data_disponibilizacao, texto:(i.tipo_comunicacao||'Intimação')+' publicada no diário',
     obs:(i.texto||'').slice(0,160)+'…', rel:false, tipo:'int' });
   for (const z of (pz.data||[])) itens.push({ data:z.data_fatal, texto:'Prazo: '+z.descricao,
-    obs:z.dias+' dias úteis · '+z.situacao, rel:false, tipo:'prz' });
+    obs:(z.dias ? z.dias+' dias úteis · ' : '')+z.situacao+(z.anotacao ? ' · ✎ '+z.anotacao : ''), rel:false, tipo:'prz' });
   for (const v of (ev.data||[])) itens.push({ data:v.inicio, hora:String(v.inicio).slice(11,16), texto:v.titulo,
     obs:v.local||'', rel:true, tipo:'evt' });
   if (p.data_ajuizamento) itens.push({ data:p.data_ajuizamento, texto:'Processo ajuizado', obs:p.classe||'', marco:true, rel:true, tipo:'ini' });
@@ -2780,6 +2940,13 @@ window.riscar = async (qual, id, el) => {
   }
   const bloco = el.closest('tr') || el.closest('.dl-it') || el.closest('.item');
   if (bloco){ bloco.style.opacity = '.45'; bloco.style.textDecoration = 'line-through'; }
+  /* No Início a linha sai na hora, sem recarregar a tela: recarregar eram dezesseis consultas
+     e alguns segundos com o item riscado ainda na frente — o "demora a sumir" de 18/12/2026.
+     Os números do alto acertam na próxima vez que o Início abrir. */
+  if (document.getElementById('ininovo')) {
+    setTimeout(() => { bloco?.remove(); if (qual === 'prazo') iniSome(id); }, 250);
+    return;
+  }
   const diaAberto = CAL?.sel;
   setTimeout(() => {
     if (location.hash.startsWith('#/agenda')) telaAgenda().then(() => {
@@ -2980,7 +3147,7 @@ function formEvento(){
   </form></div>`;
 }
 async function telaAgenda(){
-  const colPz = c => 'id,descricao,data_fatal,dias,situacao,urgencia,caso_id' + c +
+  const colPz = c => 'id,descricao,data_fatal,dias,situacao,urgencia,caso_id,anotacao' + c +
     ',intimacao:intimacao_id(numero_formatado,orgao,critico),caso:caso_id(titulo,cliente_id,cliente:cliente_id(id,nome))';
   const colEv = c => 'id,tipo,titulo,inicio,local,descricao,urgencia,situacao,link_sala,caso_id,cliente_id,subtipo,lead_id,projeto_id' + c +
     ',cliente:cliente_id(id,nome),caso:caso_id(titulo,cliente_id,cliente:cliente_id(id,nome)),projeto:projeto_id(titulo)';
@@ -3012,7 +3179,7 @@ async function telaAgenda(){
     caso_id:p.caso_id||null, caso_nome:p.caso?.titulo||null,
     cliente_id:p.caso?.cliente?.id||null, cliente_nome:p.caso?.cliente?.nome||null,
     titulo:`Prazo: ${p.descricao}${p.caso?.titulo ? ' — '+p.caso.titulo : ''}`, nome:p.descricao, critico:p.intimacao?.critico || null,
-    detalhe:`${p.dias||''} dias úteis · situação: ${p.situacao}\n${p.intimacao?.numero_formatado||''}`,
+    detalhe:`${p.dias||''} dias úteis · situação: ${p.situacao}\n${p.intimacao?.numero_formatado||''}${p.anotacao ? '\nAnotação: ' + p.anotacao : ''}`,
     local:p.intimacao?.orgao||'' });
   for (const e of (ev.data||[])) AGE.push({
     id:'evento-'+e.id, ref:e.id, qual:'evento', tipo:e.tipo, data:String(e.inicio).slice(0,10), hora:String(e.inicio).slice(11,16),
@@ -5973,7 +6140,7 @@ async function telaCaso(id){
         : 'Este caso ainda não tem processo cadastrado. Cadastre um acima e ele passa a aparecer nesta coluna.'}</p>
     <table><thead><tr><th>Quando</th><th>Tipo</th><th>O quê</th><th>De qual processo</th><th style="width:210px">Situação</th></tr></thead><tbody>
     ${[...CASOPZ.map(x=>({q:'prazo', id:x.id, d:x.data_fatal, h:'', t:'prazo',
-         nome:x.descricao, proc:x.processo_id, sit:x.situacao, fim:['cumprido','cancelado'].includes(x.situacao)})),
+         nome:x.descricao, anot:x.anotacao, proc:x.processo_id, sit:x.situacao, fim:['cumprido','cancelado'].includes(x.situacao)})),
        ...CASOEV.map(x=>({q:'evento', id:x.id, d:String(x.inicio).slice(0,10), h:String(x.inicio).slice(11,16),
          t:x.tipo, nome:x.titulo, proc:x.processo_id, sit:x.situacao,
          fim:['concluida','cancelada'].includes(x.situacao)}))]
@@ -5981,7 +6148,7 @@ async function telaCaso(id){
       .map(i=>`<tr${i.fim?' style="opacity:.5"':''}>
         <td style="white-space:nowrap">${br(i.d)}${i.h?' <span class="sub">'+i.h+'</span>':''}</td>
         <td><span class="pill ${(TIPOLINHA[i.t]||['',''])[1]||'cin'}">${(TIPOLINHA[i.t]||[i.t])[0]}</span></td>
-        <td>${esc(i.nome||'')}</td>
+        <td>${esc(i.nome||'')}${i.anot ? `<span class="sub">✎ ${esc(i.anot)}</span>` : ''}</td>
         <td>${CASOPROC.length
           ? seletorProcesso(`onchange="vincularProcesso('${i.q}','${i.id}', this.value, this)"`, i.proc,
               'style="max-width:320px;font-size:12.4px"' + (i.proc ? '' : ' data-solto="1"'))
