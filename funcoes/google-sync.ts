@@ -173,10 +173,18 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
       timeMin: somaDias(it.fatal, -20) + 'T00:00:00Z', timeMax: somaDias(it.fatal, 46) + 'T00:00:00Z' });
     const r: any = await chamar(tok, api(cal, '', '?' + q.toString()));
     const longe = (g: any) => Math.abs(Date.parse((g.start?.date || SO_DATA(g.start?.dateTime)) + 'T00:00:00Z') - Date.parse(it.fatal + 'T00:00:00Z'));
-    // Só evento de dia inteiro: com hora marcada é audiência ou reunião, não prazo.
+    /* Conferido em 18/12/2026, nas primeiras divergências, o que NÃO é o mesmo prazo:
+       • evento com hora marcada (audiência, reunião);
+       • número só na descrição (uma lista de tarefas citava o processo de outro cliente):
+         o número tem de estar no título;
+       • título começando com "✓": é ato já cumprido pelo Dr. Ursiqueira, em geral outro
+         ato do mesmo processo (recurso, alegações finais);
+       • título começando com "Prazo:" ou "Prazo (": evento antigo do próprio sistema,
+         de antes da marca de origem, não lançamento à mão. */
     const achado = (r?.items || []).filter((g: any) => g.status !== 'cancelled' && !usados.has(g.id) && !!g.start?.date
       && g.extendedProperties?.private?.sistema !== 'breno'
-      && digitos((g.summary || '') + ' ' + (g.description || '')).includes(num))
+      && !/^\s*(✓|✔|Prazo\s*[:(])/i.test(g.summary || '')
+      && digitos(g.summary || '').includes(num))
       .sort((a: any, b: any) => longe(a) - longe(b))[0] || null;
     if (achado) usados.add(achado.id);
     return achado;
