@@ -9,6 +9,15 @@
 // AUDIÊNCIA ou uma PRESCRIÇÃO, o sistema NÃO obedece — ele anota a divergência
 // para você decidir. Data de prazo processual nasce da intimação, não de um
 // arrastar de dedo no celular.
+//
+// Dezembro de 2026, dois pedidos do Breno:
+// • O prazo vai para o Google na VÉSPERA útil da data fatal ("para ser cumprido um dia
+//   antes"), com a data fatal no título. A data fatal no sistema não muda.
+// • Prazo que já foi lançado à mão na agenda (o Dr. Ursiqueira lança os "CT ..." com o número
+//   do processo) não ganha um segundo evento. Antes de criar, procura no Google um evento
+//   que não seja do sistema com o mesmo número de processo, perto da data; achando, não cria,
+//   guarda o vínculo como "externo" (nunca mexe nem apaga o evento de outra pessoa) e anota
+//   uma divergência quando as datas não batem, para o Breno conferir.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
@@ -23,6 +32,20 @@ const json = (o: unknown, s = 200) =>
 
 const SO_DATA = (s: unknown) => String(s ?? '').slice(0, 10);
 const maisUmDia = (d: string) => new Date(Date.parse(d + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10);
+const somaDias = (d: string, n: number) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const BR = (d: string) => d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '';
+/* Véspera útil: o dia útil anterior à data fatal, pulando sábado, domingo e feriado nacional.
+   O recesso forense não conta como feriado aqui: nele o PJe recebe petição normalmente. */
+function vespera(d: string, fer: Set<string>) {
+  let x = somaDias(d, -1);
+  for (let i = 0; i < 10; i++) {
+    const w = new Date(x + 'T00:00:00Z').getUTCDay();
+    if (w !== 0 && w !== 6 && !fer.has(x)) return x;
+    x = somaDias(x, -1);
+  }
+  return x;
+}
+const digitos = (s: unknown) => String(s ?? '').replace(/\D/g, '');
 async function resumo(t: string) {
   const b = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(t));
   return Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join('');
@@ -56,16 +79,22 @@ async function chamar(tok: string, url: string, metodo = 'GET', corpo?: unknown)
 }
 
 /* ------------------------------------------------- o que daqui vai para lá */
-function montarItens(pz: any[], ev: any[], cs: any[]) {
+function montarItens(pz: any[], ev: any[], cs: any[], fer: Set<string>) {
   const itens: any[] = [];
-  for (const p of pz) itens.push({
-    qual: 'prazo', ref: p.id, dia: SO_DATA(p.data_fatal), hora: null,
-    titulo: `Prazo: ${p.descricao}${p.caso?.titulo ? ' — ' + p.caso.titulo : ''}`,
-    local: p.intimacao?.orgao || '',
-    detalhe: [`${p.dias || ''} dias úteis · situação: ${p.situacao}`,
-              p.intimacao?.numero_formatado || '', p.providencia || '',
-              p.anotacao ? 'Anotação: ' + p.anotacao : ''].filter(Boolean).join('\n'),
-  });
+  for (const p of pz) {
+    const fatal = SO_DATA(p.data_fatal);
+    if (fatal.length !== 10) continue;
+    const numero = p.processo?.numero_formatado || p.intimacao?.numero_formatado || '';
+    itens.push({
+      qual: 'prazo', ref: p.id, dia: vespera(fatal, fer), fatal, numero, hora: null,
+      titulo: `Prazo (fatal ${BR(fatal).slice(0, 5)}): ${p.descricao}${p.caso?.titulo ? ' — ' + p.caso.titulo : ''}`,
+      local: p.intimacao?.orgao || '',
+      detalhe: [`Cumprir hoje: a data fatal é ${BR(fatal)}.`,
+                `${p.dias || ''} dias úteis · situação: ${p.situacao}`,
+                numero, p.providencia || '',
+                p.anotacao ? 'Anotação: ' + p.anotacao : ''].filter(Boolean).join('\n'),
+    });
+  }
   for (const e of ev) itens.push({
     qual: 'evento', ref: e.id, dia: SO_DATA(e.inicio),
     hora: e.dia_inteiro ? null : String(e.inicio).slice(11, 16),
@@ -117,16 +146,52 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
   if (!esc || membro?.escritorio_id !== esc || membro?.ativo === false)
     throw new Error('Esta conta do Google não pertence a ninguém ativo da equipe; nada foi sincronizado.');
 
-  const [pz, ev, cs, lk] = await Promise.all([
-    db.from('prazo').select('id, descricao, providencia, anotacao, data_fatal, dias, situacao, caso:caso_id(titulo), intimacao:intimacao_id(numero_formatado, orgao)')
+  const [pz, ev, cs, lk, fr] = await Promise.all([
+    db.from('prazo').select('id, descricao, providencia, anotacao, data_fatal, dias, situacao, caso:caso_id(titulo), processo:processo_id(numero_formatado), intimacao:intimacao_id(numero_formatado, orgao)')
       .eq('escritorio_id', esc).in('situacao', ['sugerido', 'confirmado']),
     db.from('evento').select('id, tipo, titulo, descricao, inicio, fim, dia_inteiro, local, link_sala, origem, cliente:cliente_id(nome), caso:caso_id(titulo)')
       .eq('escritorio_id', esc).not('situacao', 'in', '("concluida","cancelada")'),
     db.from('caso').select('id, titulo, prescricao_em, prescricao_obs').eq('escritorio_id', esc).not('prescricao_em', 'is', null),
     db.from('google_link').select('*').eq('dono_id', conta_id),
+    db.from('feriado').select('data').eq('ambito', 'nacional'),
   ]);
 
-  const itens = montarItens(pz.data || [], ev.data || [], cs.data || []);
+  const fer = new Set<string>((fr.data || []).map((f: any) => SO_DATA(f.data)));
+  const itens = montarItens(pz.data || [], ev.data || [], cs.data || [], fer);
+
+  /* Já está na agenda, lançado à mão? Evento que não é do sistema, com o mesmo número de
+     processo no título ou na descrição, de 20 dias antes a 45 depois da data fatal (a folga
+     para frente cobre quem conta o recesso de outro jeito). Cada evento lançado à mão
+     de dia inteiro responde por UM prazo só (o mais perto da data), para que três prazos do mesmo processo
+     não sumam do Google por causa de um evento só. */
+  const tirados = new Set<string>();   // eventos nossos apagados nesta rodada por já haver o manual
+  const usados = new Set<string>((lk.data || []).filter((l: any) => l.hash_local === 'externo').map((l: any) => l.google_id));
+  async function jaLancado(it: any) {
+    const num = digitos(it.numero);
+    if (it.qual !== 'prazo' || num.length !== 20) return null;
+    const q = new URLSearchParams({ q: it.numero, singleEvents: 'true', maxResults: '20',
+      timeMin: somaDias(it.fatal, -20) + 'T00:00:00Z', timeMax: somaDias(it.fatal, 46) + 'T00:00:00Z' });
+    const r: any = await chamar(tok, api(cal, '', '?' + q.toString()));
+    const longe = (g: any) => Math.abs(Date.parse((g.start?.date || SO_DATA(g.start?.dateTime)) + 'T00:00:00Z') - Date.parse(it.fatal + 'T00:00:00Z'));
+    // Só evento de dia inteiro: com hora marcada é audiência ou reunião, não prazo.
+    const achado = (r?.items || []).filter((g: any) => g.status !== 'cancelled' && !usados.has(g.id) && !!g.start?.date
+      && g.extendedProperties?.private?.sistema !== 'breno'
+      && digitos((g.summary || '') + ' ' + (g.description || '')).includes(num))
+      .sort((a: any, b: any) => longe(a) - longe(b))[0] || null;
+    if (achado) usados.add(achado.id);
+    return achado;
+  }
+  async function marcarExterno(it: any, g: any, linkId: string | null) {
+    const diaLa = g.start?.date || SO_DATA(g.start?.dateTime);
+    const div = diaLa && diaLa !== it.fatal && diaLa !== it.dia
+      ? { o_que: `já estava no Google, lançado à mão ("${String(g.summary || '').slice(0, 80)}"), com outra data`,
+          de: it.fatal, para: diaLa, quando: new Date().toISOString() }
+      : null;
+    const linha = { google_id: g.id, hash_local: 'externo', divergencia: div, atualizado_em: new Date().toISOString() };
+    if (linkId) await db.from('google_link').update(linha).eq('id', linkId);
+    else await db.from('google_link').insert({ dono_id: conta_id, qual: it.qual, ref: it.ref, ...linha });
+    if (div) nota.divergencias++;
+  }
   const links = new Map((lk.data || []).map((l: any) => [l.qual + ':' + l.ref, l]));
   const vivos = new Set(itens.map(i => i.qual + ':' + i.ref));
 
@@ -135,6 +200,20 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
     const h = await resumo([it.titulo, it.dia, it.hora, it.local, it.detalhe].join('|'));
     const l: any = links.get(chave);
     try {
+      // Vínculo com evento de outra pessoa: nunca se mexe nele.
+      if (l?.hash_local === 'externo') continue;
+      if (!l || l.hash_local !== h) {
+        const fora = await jaLancado(it);
+        if (fora) {
+          // Se o sistema já tinha posto o seu, tira o seu e fica com o de quem lançou.
+          if (l) {
+            try { await chamar(tok, api(cal, '/' + encodeURIComponent(l.google_id)), 'DELETE'); } catch { /* já não existia */ }
+            tirados.add(l.google_id); nota.apagados++;
+          }
+          await marcarExterno(it, fora, l?.id ?? null);
+          continue;
+        }
+      }
       if (!l) {
         const g = await chamar(tok, api(cal), 'POST', corpoEvento(it));
         if (g?.id) {
@@ -156,6 +235,8 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
 
   for (const l of (lk.data || [])) {
     if (vivos.has(l.qual + ':' + l.ref)) continue;
+    // O evento de outra pessoa fica; só o vínculo sai.
+    if (l.hash_local === 'externo') { await db.from('google_link').delete().eq('id', l.id); continue; }
     try { await chamar(tok, api(cal, '/' + encodeURIComponent(l.google_id)), 'DELETE'); } catch { /* já não existia */ }
     await db.from('google_link').delete().eq('id', l.id);
     nota.apagados++;
@@ -178,6 +259,8 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
       const l: any = porGoogleId.get(g.id);
       const nosso = g.extendedProperties?.private?.sistema === 'breno';
 
+      // Externo é de outra pessoa; o que o sistema mesmo tirou nesta rodada não é divergência.
+      if (l?.hash_local === 'externo' || tirados.has(g.id)) continue;
       if (l) {
         const protegido = l.qual === 'prazo' || l.qual === 'prescricao' ||
           (l.qual === 'evento' && /audiencia|pericia/.test(String(g.summary || '').toLowerCase()));

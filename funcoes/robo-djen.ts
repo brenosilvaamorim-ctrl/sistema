@@ -252,6 +252,25 @@ Deno.serve(async (req) => {
             alertas.push(`O texto menciona mais de um prazo (${cands.map(x=>x.dias+'d').join(', ')}). Sugerido o de maior confiança — confira.`);
           if (!uf) alertas.push(`Tribunal ${c.siglaTribunal} sem UF mapeada: feriados estaduais não aplicados.`);
 
+          /* Já lançado à mão (12/2026)? Prazo manual em aberto do mesmo caso ou processo, ainda
+             sem intimação ligada, de 20 dias antes a 45 depois da data calculada: em vez de
+             criar um segundo prazo, liga a intimação ao manual e deixa a data dele, que é a que
+             o Breno conferiu. Cada manual absorve uma intimação só (depois de ligado, sai da busca). */
+          if (proc?.id || proc?.caso_id) {
+            const de = new Date(Date.parse(calc.fatal + 'T00:00:00Z') - 20 * 864e5).toISOString().slice(0, 10);
+            const ate = new Date(Date.parse(calc.fatal + 'T00:00:00Z') + 45 * 864e5).toISOString().slice(0, 10);
+            let qm = db.from('prazo').select('id, data_fatal').eq('escritorio_id', esc!.id)
+              .eq('origem', 'manual').is('intimacao_id', null).in('situacao', ['sugerido', 'confirmado'])
+              .gte('data_fatal', de).lte('data_fatal', ate).order('data_fatal').limit(1);
+            qm = proc?.caso_id ? qm.or(`caso_id.eq.${proc.caso_id}${proc?.id ? ',processo_id.eq.' + proc.id : ''}`) : qm.eq('processo_id', proc!.id);
+            const { data: manual } = await qm;
+            if (manual?.length) {
+              await db.from('prazo').update({ intimacao_id: intim.id, processo_id: proc?.id ?? null }).eq('id', manual[0].id);
+              rel.jaLancados = (rel.jaLancados || 0) + 1;
+              continue;
+            }
+          }
+
           const { error: e2 } = await db.from('prazo').insert({
             escritorio_id: esc!.id, intimacao_id: intim.id,
             processo_id: proc?.id ?? null, caso_id: proc?.caso_id ?? null,

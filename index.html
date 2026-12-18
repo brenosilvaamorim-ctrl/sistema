@@ -513,6 +513,26 @@ const br = s => s ? String(s).slice(0,10).split('-').reverse().join('/') : '—'
    virando o mês em 31/12 às 22h. 'sv' é o locale que escreve AAAA-MM-DD. */
 const hoje = () => new Date().toLocaleDateString('sv');
 const dias = d => Math.round((Date.parse(d+'T00:00:00Z') - Date.parse(hoje()+'T00:00:00Z'))/864e5);
+/* Véspera útil (12/2026): o Breno pediu o prazo "para ser cumprido um dia antes". A data fatal
+   no banco não muda; a Agenda, o Início e o Google mostram o prazo no dia útil anterior a ela
+   (pula sábado, domingo e feriado nacional; o recesso não conta, o PJe recebe petição nele).
+   O mesmo cálculo está no google-sync. Quando a véspera já passou e a fatal ainda não, o dia
+   de cumprir é hoje. */
+let FERNAC = new Set();
+let FERNAC_P = null;
+const carregarFeriados = () => FERNAC_P ||= sb.from('feriado').select('data').eq('ambito','nacional')
+  .then(r => { FERNAC = new Set((r.data||[]).map(f => String(f.data).slice(0,10))); }, () => {});
+const vespera = d => {
+  const menos = x => new Date(Date.parse(x+'T00:00:00Z') - 864e5).toISOString().slice(0,10);
+  let x = menos(String(d).slice(0,10));
+  for (let i = 0; i < 10; i++) {
+    const w = new Date(x+'T00:00:00Z').getUTCDay();
+    if (w !== 0 && w !== 6 && !FERNAC.has(x)) return x;
+    x = menos(x);
+  }
+  return x;
+};
+const diaDeCumprir = d => { const v = vespera(d), h = hoje(); return v < h && String(d).slice(0,10) >= h ? h : v; };
 /* O apóstrofo também: num atributo entre aspas simples, "D'Ávila" fechava o atributo no meio. */
 const esc = s => String(s??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const so = s => String(s??'').replace(/\D/g,'');
@@ -1375,6 +1395,7 @@ async function telaInicio(){
      inválida, a consulta falhava calada e "O mês no dinheiro" aparecia zerado. */
   const mesSeg = (() => { const d = new Date(h.slice(0,7)+'-01T12:00:00Z'); d.setUTCMonth(d.getUTCMonth()+1); return d.toISOString().slice(0,10); })();
   const ini6 = (() => { const d = new Date(h.slice(0,7)+'-01T12:00:00Z'); d.setUTCMonth(d.getUTCMonth()-5); return d.toISOString().slice(0,10); })();
+  await carregarFeriados();
   const [pz, ev, itm, lc, cs, asn, pla, urg, lds, crt, tpr, tco, tnm, rec, mov, dic] = await Promise.all([
     sb.from('prazo').select('id,descricao,data_fatal,situacao,regime,data_inicio,caso:caso_id(id,titulo)')
       .in('situacao',['sugerido','confirmado']).order('data_fatal'),
@@ -1426,8 +1447,10 @@ async function telaInicio(){
   const d7atras   = new Date(Date.now() - 7*864e5).toISOString().slice(0,10);
   const vencNovos = vencidos.filter(p => p.data_fatal >= d7atras);
   const vencVelhos= vencidos.filter(p => p.data_fatal <  d7atras);
-  const prHoje    = PZ.filter(p => p.data_fatal === h);
-  const pr7       = PZ.filter(p => p.data_fatal >  h && p.data_fatal <= d7);
+  /* Prazo entra em "Hoje" no dia de cumprir (a véspera útil), não só no dia fatal. */
+  const prHoje    = PZ.filter(p => p.data_fatal >= h && diaDeCumprir(p.data_fatal) === h);
+  const pr7       = PZ.filter(p => diaDeCumprir(p.data_fatal) > h && diaDeCumprir(p.data_fatal) <= d7);
+  const notaFatal = f => f === h ? 'prazo fatal hoje' : 'cumprir hoje · fatal ' + (dias(f) === 1 ? 'amanhã' : br(f));
   const evHoje    = EV.filter(e => dia(e) === h);
   const ev7       = EV.filter(e => dia(e) >  h && dia(e) <= d7);
   const aud7      = EV.filter(e => e.tipo === 'audiencia' && dia(e) >= h && dia(e) <= d7);
@@ -1454,7 +1477,7 @@ async function telaInicio(){
      dá para resolver. Cada linha com a hora à esquerda, como a Agenda. */
   const hojeIt = [
     ...vencNovos.map(p => ({ h:'', q:'prazo', id:p.id, t:'prazo', nome:p.descricao, caso:p.caso, nota:'<span style="color:var(--crit)">venceu há ' + humano(-dias(p.data_fatal)) + '</span>' })),
-    ...prHoje.map(p => ({ h:'', q:'prazo', id:p.id, t:'prazo', nome:p.descricao, caso:p.caso, nota:'prazo vence hoje' })),
+    ...prHoje.map(p => ({ h:'', q:'prazo', id:p.id, t:'prazo', nome:p.descricao, caso:p.caso, nota:notaFatal(p.data_fatal) })),
     ...evHoje.map(e => ({ h:String(e.inicio).slice(11,16), q:'evento', id:e.id, t:e.tipo, nome:e.titulo,
         caso:e.caso, nota:[(TIPOLINHA[e.tipo]||[e.tipo])[0], e.cliente?.nome, e.local].filter(Boolean).map(esc).join(' · '), sala:e.link_sala })),
   ].sort((a,b) => (a.h||'00').localeCompare(b.h||'00'));
@@ -1464,7 +1487,7 @@ async function telaInicio(){
         <span class="sub">${i.nota}${i.caso && i.t !== 'audiencia' ? ' · ' + esc(i.caso.titulo) : ''}</span></span>
       <span class="ac">${i.sala ? botaoSala(i.sala) : ''}${i.q === 'prazo' ? `<button class="btn" onclick="iniTratar('${i.id}',null,this)">Tratar</button>` : ''}<button class="btn ok" onclick="riscar('${i.q}','${i.id}',this)">Dar baixa</button></span></div>`;
   const proxSete = [
-    ...pr7.map(p => ({ d:p.data_fatal, h:'', q:'prazo', id:p.id, t:'prazo', nome:p.descricao, caso:p.caso, nota:'prazo' })),
+    ...pr7.map(p => ({ d:diaDeCumprir(p.data_fatal), h:'', q:'prazo', id:p.id, t:'prazo', nome:p.descricao, caso:p.caso, nota:'prazo · fatal ' + br(p.data_fatal) })),
     ...ev7.map(e => ({ d:dia(e), h:String(e.inicio).slice(11,16), q:'evento', id:e.id, t:e.tipo, nome:e.titulo, caso:e.caso,
         nota:[(TIPOLINHA[e.tipo]||[e.tipo])[0], e.cliente?.nome, e.local].filter(Boolean).map(esc).join(' · '), sala:e.link_sala })),
   ];
@@ -3152,6 +3175,7 @@ async function telaAgenda(){
   const colEv = c => 'id,tipo,titulo,inicio,local,descricao,urgencia,situacao,link_sala,caso_id,cliente_id,subtipo,lead_id,projeto_id' + c +
     ',cliente:cliente_id(id,nome),caso:caso_id(titulo,cliente_id,cliente:cliente_id(id,nome)),projeto:projeto_id(titulo)';
   const extra = TEMCONV === false ? '' : ',convidado_email';
+  await carregarFeriados();
   let [pz, ev, cs, cl, ca] = await Promise.all([
     sb.from('prazo').select(colPz(extra)).in('situacao',['sugerido','confirmado']),
     sb.from('evento').select(colEv(extra)).not('situacao','in','("concluida","cancelada")'),
@@ -3174,12 +3198,12 @@ async function telaAgenda(){
   } catch { AGDIV = 0; }
   AGE = [];
   for (const p of (pz.data||[])) AGE.push({
-    id:'prazo-'+p.id, ref:p.id, qual:'prazo', tipo:'prazo', data:p.data_fatal, urgencia:p.urgencia,
+    id:'prazo-'+p.id, ref:p.id, qual:'prazo', tipo:'prazo', fatal:p.data_fatal, data:p.data_fatal < hoje() ? p.data_fatal : diaDeCumprir(p.data_fatal), urgencia:p.urgencia,
     convidado:p.convidado_email,
     caso_id:p.caso_id||null, caso_nome:p.caso?.titulo||null,
     cliente_id:p.caso?.cliente?.id||null, cliente_nome:p.caso?.cliente?.nome||null,
-    titulo:`Prazo: ${p.descricao}${p.caso?.titulo ? ' — '+p.caso.titulo : ''}`, nome:p.descricao, critico:p.intimacao?.critico || null,
-    detalhe:`${p.dias||''} dias úteis · situação: ${p.situacao}\n${p.intimacao?.numero_formatado||''}${p.anotacao ? '\nAnotação: ' + p.anotacao : ''}`,
+    titulo:`Prazo (fatal ${br(p.data_fatal).slice(0,5)}): ${p.descricao}${p.caso?.titulo ? ' — '+p.caso.titulo : ''}`, nome:p.descricao, critico:p.intimacao?.critico || null,
+    detalhe:`Cumprir até ${br(diaDeCumprir(p.data_fatal))}; data fatal ${br(p.data_fatal)}.\n${p.dias||''} dias úteis · situação: ${p.situacao}\n${p.intimacao?.numero_formatado||''}${p.anotacao ? '\nAnotação: ' + p.anotacao : ''}`,
     local:p.intimacao?.orgao||'' });
   for (const e of (ev.data||[])) AGE.push({
     id:'evento-'+e.id, ref:e.id, qual:'evento', tipo:e.tipo, data:String(e.inicio).slice(0,10), hora:String(e.inicio).slice(11,16),
@@ -3217,6 +3241,7 @@ async function telaAgenda(){
         ${it.urgencia && it.urgencia!=='normal' ? ` <span class="pill ${URG[it.urgencia]?.[1]||'cin'}" style="font-size:10.6px;padding:1px 7px">${URG[it.urgencia]?.[0]||it.urgencia}</span>` : ''}
         ${it.critico ? ' ' + pillCrit(it.critico) : ''}
         <span class="sub">${[it.tipo === 'prescricao' ? 'prescrição' : (TIPOLINHA[it.tipo]||[it.tipo])[0] + (it.subtipo ? ' · ' + esc(it.subtipo) : ''),
+          it.fatal ? 'fatal ' + br(it.fatal) : '',
           it.local ? esc(it.local) : ''].filter(Boolean).join(' · ')}</span>
         <span class="sub" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${vinculoAgenda(it, 'mini')}${subtipoAudiencia(it)}</span></span>
       <span class="ac">
