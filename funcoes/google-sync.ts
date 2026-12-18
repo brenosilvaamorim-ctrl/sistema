@@ -46,6 +46,16 @@ function vespera(d: string, fer: Set<string>) {
   return x;
 }
 const digitos = (s: unknown) => String(s ?? '').replace(/\D/g, '');
+/* O tipo do ato, quando o texto diz. Serve para não tomar por repetido um evento do mesmo
+   processo que é de outro ato (embargos lançados à mão × contrarrazões no sistema). A ordem
+   importa: "contrarrazões ao recurso" é contrarrazões, não recurso. */
+const ATOS: [string, RegExp][] = [
+  ['contrarrazoes', /contrarraz/i], ['embargos', /embargo/i], ['agravo', /agravo/i],
+  ['alegacoes', /alega[cç](ão|ões|oes)|raz(ões|oes) finais/i], ['quesitos', /quesito/i],
+  ['calculos', /c[aá]lculo|liquida[cç]/i], ['laudo', /laudo|per[ií]cia|pericial/i],
+  ['replica', /r[eé]plica|contesta[cç]/i], ['recurso', /recurso|apela[cç]/i],
+];
+const ato = (t: unknown) => { const x = String(t ?? ''); for (const [k, r] of ATOS) if (r.test(x)) return k; return null; };
 async function resumo(t: string) {
   const b = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(t));
   return Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join('');
@@ -87,6 +97,7 @@ function montarItens(pz: any[], ev: any[], cs: any[], fer: Set<string>) {
     const numero = p.processo?.numero_formatado || p.intimacao?.numero_formatado || '';
     itens.push({
       qual: 'prazo', ref: p.id, dia: vespera(fatal, fer), fatal, numero, hora: null,
+      ato: ato(p.descricao) || ato(p.providencia) || ato(p.intimacao?.triagem_resumo),
       titulo: `Prazo (fatal ${BR(fatal).slice(0, 5)}): ${p.descricao}${p.caso?.titulo ? ' — ' + p.caso.titulo : ''}`,
       local: p.intimacao?.orgao || '',
       detalhe: [`Cumprir hoje: a data fatal é ${BR(fatal)}.`,
@@ -147,7 +158,7 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
     throw new Error('Esta conta do Google não pertence a ninguém ativo da equipe; nada foi sincronizado.');
 
   const [pz, ev, cs, lk, fr] = await Promise.all([
-    db.from('prazo').select('id, descricao, providencia, anotacao, data_fatal, dias, situacao, caso:caso_id(titulo), processo:processo_id(numero_formatado), intimacao:intimacao_id(numero_formatado, orgao)')
+    db.from('prazo').select('id, descricao, providencia, anotacao, data_fatal, dias, situacao, caso:caso_id(titulo), processo:processo_id(numero_formatado), intimacao:intimacao_id(numero_formatado, orgao, triagem_resumo)')
       .eq('escritorio_id', esc).in('situacao', ['sugerido', 'confirmado']),
     db.from('evento').select('id, tipo, titulo, descricao, inicio, fim, dia_inteiro, local, link_sala, origem, cliente:cliente_id(nome), caso:caso_id(titulo)')
       .eq('escritorio_id', esc).not('situacao', 'in', '("concluida","cancelada")'),
@@ -180,11 +191,14 @@ async function sincronizar(db: any, conta: any, cid: string, csec: string) {
        • título começando com "✓": é ato já cumprido pelo Dr. Ursiqueira, em geral outro
          ato do mesmo processo (recurso, alegações finais);
        • título começando com "Prazo:" ou "Prazo (": evento antigo do próprio sistema,
-         de antes da marca de origem, não lançamento à mão. */
+         de antes da marca de origem, não lançamento à mão;
+       • outro ato no mesmo processo (embargos lá, contrarrazões aqui). */
     const achado = (r?.items || []).filter((g: any) => g.status !== 'cancelled' && !usados.has(g.id) && !!g.start?.date
       && g.extendedProperties?.private?.sistema !== 'breno'
       && !/^\s*(✓|✔|Prazo\s*[:(])/i.test(g.summary || '')
-      && digitos(g.summary || '').includes(num))
+      && digitos(g.summary || '').includes(num)
+      // ato diferente dos dois lados (quando os dois dizem qual é) = outro prazo
+      && !(it.ato && ato((g.summary || '') + ' ' + (g.description || '')) && it.ato !== ato((g.summary || '') + ' ' + (g.description || ''))))
       .sort((a: any, b: any) => longe(a) - longe(b))[0] || null;
     if (achado) usados.add(achado.id);
     return achado;
