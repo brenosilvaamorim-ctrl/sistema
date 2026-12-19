@@ -1,4 +1,5 @@
 // REDATOR DE INFORMATIVOS
+// (com o modo SILÊNCIO: caso sem contato há 60 dias também recebe rascunho de acompanhamento)
 // Lê o texto INTEGRAL da intimação (DJEN) + as movimentações do DataJud
 // e redige uma mensagem específica para aquele cliente, naquele processo.
 // Nada é enviado: grava como RASCUNHO. O envio continua sendo ato do advogado.
@@ -155,6 +156,73 @@ Deno.serve(async (req) => {
     await new Promise(r => setTimeout(r, 300));
   }
 
-  return new Response(JSON.stringify({ processados: feitos.length, feitos }, null, 2),
+  /* ------------------------------------------------------------ SILÊNCIO
+     O processo pode passar meses sem movimentação, e o cliente sem notícia.
+     Caso aberto sem contato há mais de N dias (padrão 60) e sem novidade
+     recebe um rascunho de acompanhamento: onde o processo está, a próxima
+     etapa provável (sem prometer prazo) e que o escritório segue cuidando.
+     Um rascunho por caso por mês, no máximo `silencio_limite` por execução.
+     Nada é enviado: como os demais, fica como rascunho para o advogado. */
+  const silencio: any[] = [];
+  if (!alvo && body.silencio !== false) {
+    const dias = Number(body.silencio_dias ?? 60);
+    const lim = Number(body.silencio_limite ?? 5);
+    const corte = new Date(Date.now() - dias * 86400000).toISOString();
+    const mes = new Date().toISOString().slice(0, 7);
+    const { data: quietos } = await db.from('mensageria_painel').select('*')
+      .eq('novidades', 0).lt('ultimo_contato', corte)
+      .order('ultimo_contato', { ascending: true }).limit(lim * 3);
+
+    for (const c of quietos ?? []) {
+      if (silencio.length >= lim) break;
+      // já há rascunho esperando decisão para este caso? não acumula outro
+      const { data: pend } = await db.from('informativo_rascunho').select('id')
+        .eq('caso_id', c.caso_id).eq('status', 'rascunho').limit(1);
+      if (pend?.length) continue;
+
+      const { data: procs } = await db.from('processo')
+        .select('id, escritorio_id, numero_cnj, numero_formatado, tribunal_sigla, classe, orgao, assunto')
+        .eq('caso_id', c.caso_id);
+      if (!procs?.length) continue;
+      const ids = procs.map(p => p.id);
+      const { data: movs } = await db.from('movimentacao_traduzida')
+        .select('data, descricao, texto_cliente, categoria')
+        .in('processo_id', ids).order('data', { ascending: false }).limit(5);
+
+      const p = procs[0];
+      const ctx = [
+        'TIPO: ACOMPANHAMENTO SEM NOVIDADE (não houve movimentação nova desde o último contato).',
+        `CLIENTE: ${c.nome}`,
+        `PROCESSO: ${p.numero_formatado || p.numero_cnj} — ${p.classe ?? ''} — ${p.orgao ?? ''} (${p.tribunal_sigla ?? ''})`,
+        `ÁREA: ${c.area ?? 'não informada'}`,
+        `ÚLTIMO CONTATO COM O CLIENTE: ${String(c.ultimo_contato).slice(0, 10)}`,
+        '',
+        'ÚLTIMAS MOVIMENTAÇÕES (DataJud), da mais recente:',
+        ...(movs ?? []).map(m => `- ${m.data}: ${m.descricao}${m.texto_cliente ? ' (' + m.texto_cliente + ')' : ''}`),
+        '',
+        'TAREFA: escreva uma mensagem curta de acompanhamento. Diga em que fase o processo está, ' +
+        'com base só nas movimentações acima; diga qual é, em geral, a próxima etapa, sem prometer ' +
+        'prazo nem resultado; e diga que o escritório segue acompanhando e está à disposição. ' +
+        'Não invente fato que não esteja acima. Se as movimentações não permitirem dizer a fase com ' +
+        'segurança, marque revisar = true. Responda no mesmo formato de sempre.',
+      ].join('\n');
+
+      try {
+        const out = await redigir(ctx, key, sistema);
+        const { error: e } = await db.from('informativo_rascunho').upsert({
+          escritorio_id: p.escritorio_id, caso_id: c.caso_id, processo_id: p.id,
+          corpo: out.corpo, relevancia: out.relevancia ?? 'baixa', revisar: !!out.revisar,
+          motivo_revisar: out.motivo_revisar ?? null, contexto_hash: 'silencio:' + mes,
+          status: 'rascunho',
+        }, { onConflict: 'caso_id,contexto_hash' });
+        silencio.push({ caso: c.nome, ultimo_contato: c.ultimo_contato, revisar: out.revisar, erro: e?.message });
+      } catch (err) {
+        silencio.push({ caso: c.nome, erro: String(err) });
+      }
+      await new Promise(r => setTimeout(r, 300));
+    }
+  }
+
+  return new Response(JSON.stringify({ processados: feitos.length, feitos, silencio }, null, 2),
     { headers: { ...CORS, 'content-type': 'application/json' } });
 });
